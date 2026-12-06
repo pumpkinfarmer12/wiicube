@@ -6,12 +6,12 @@ The project itself is under the MIT license in [LICENSE](LICENSE). This is what 
 
 - **Horizon**, in `vendor/horizon`: MIT, copyright (c) 2026 Ludovic Marie and the Horizon contributors
   ([license](vendor/horizon/LICENSE), [where it is from and what was changed](vendor/horizon/README.md)). The table in
-  `horizon-wiiu-prepare/src/species.rs` is adapted from Horizon's `horizon-client/src/mobs/species.rs`, under the same
+  `wiicube-prepare/src/species.rs` is adapted from Horizon's `horizon-client/src/mobs/species.rs`, under the same
   license, and parts of the app follow Horizon's client.
 - **unwinding**, in `vendor/unwinding`: version 0.2.11 of <https://github.com/nbdd0121/unwinding> by Gary Guo, MIT or
   Apache-2.0 ([MIT](vendor/unwinding/LICENSE-MIT), [Apache](vendor/unwinding/LICENSE-APACHE)). Changed: support for
   32-bit PowerPC (`src/arch.rs`, `src/unwinder/arch/`, `src/unwinder/frame.rs`), and `Cargo.toml` is cut down.
-- **The target description** `horizon-wiiu/powerpc-nintendo-cafe.json`, from [rust-wiiu](https://github.com/rust-wiiu/rust)'s
+- **The target description** `wiicube/powerpc-nintendo-cafe.json`, from [rust-wiiu](https://github.com/rust-wiiu/rust)'s
   Rust, MIT or Apache-2.0.
 - **fdlibm**, Sun's math library, in Rust: `horizon-core`'s `src/jmath/fdlibm.rs`, `src/jmath/fdlibm/` and
   `src/geometry/trig.rs` in there. Copyright (C) 1993, 2004 by Sun Microsystems, Inc. All rights reserved. Each file

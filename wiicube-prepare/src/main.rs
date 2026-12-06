@@ -3,12 +3,12 @@
 //! itself carries nothing of Mojang's.
 //!
 //! ```text
-//! horizon-wiiu-prepare [RESOURCES_DIR] [OUT_FILE]
+//! wiicube-prepare [RESOURCES_DIR] [OUT_FILE]
 //! ```
 //!
 //! RESOURCES_DIR is what `horizon-prepare` wrote (Horizon's `.local/horizon-client/26.3`); without it the
 //! environment variable `HORIZON_RESOURCES` says. OUT_FILE defaults to `packs/blocks.pack` in this
-//! repository; `sounds.pack` goes beside it. Both belong in `wiiu/horizon/` on the SD card.
+//! repository; `sounds.pack` goes beside it. Both belong in `wiiu/wiicube/` on the SD card.
 //!
 //! The pack holds: for every block state, how it is drawn (a kind, a tint, what hides it, its
 //! liquid, and the baked model parts it is made of); every biome's colours and every dimension
@@ -305,7 +305,7 @@ fn main() {
     let mut args = std::env::args().skip(1);
     let told = args.next().or_else(|| std::env::var("HORIZON_RESOURCES").ok()).filter(|p| !p.is_empty());
     let Some(resources) = told.map(PathBuf::from) else {
-        eprintln!("usage: horizon-wiiu-prepare RESOURCES_DIR [OUT_FILE]   (dev.sh packs does all of it)");
+        eprintln!("usage: wiicube-prepare RESOURCES_DIR [OUT_FILE]   (dev.sh packs does all of it)");
         std::process::exit(2);
     };
     let out = args.next().map(PathBuf::from).unwrap_or_else(|| here.join("../packs/blocks.pack"));
@@ -1137,8 +1137,8 @@ fn language(assets: &Path) -> Value {
     }
     // The end poem and the credits (WinScreen), whose lines start with C when centred and L when not.
     let text = |n: &str| std::fs::read_to_string(assets.join("texts").join(n)).unwrap_or_default();
-    all.insert("horizon.end_poem".into(), text("end.txt").into());
-    all.insert("horizon.postcredits".into(), text("postcredits.txt").into());
+    all.insert("wiicube.end_poem".into(), text("end.txt").into());
+    all.insert("wiicube.postcredits".into(), text("postcredits.txt").into());
     let mut lines = Vec::new();
     for section in read_json(&assets.join("texts/credits.json")).and_then(|c| c.as_array().cloned()).unwrap_or_default() {
         let bar = "C§f============".to_string();
@@ -1160,14 +1160,14 @@ fn language(assets: &Path) -> Value {
     let mut parts = 0;
     for line in lines {
         if part.len() + line.len() > 60000 {
-            all.insert(format!("horizon.credits.{parts}"), std::mem::take(&mut part).into());
+            all.insert(format!("wiicube.credits.{parts}"), std::mem::take(&mut part).into());
             parts += 1;
         }
         part.push_str(&line);
         part.push('\n');
     }
     if !part.is_empty() {
-        all.insert(format!("horizon.credits.{parts}"), part.into());
+        all.insert(format!("wiicube.credits.{parts}"), part.into());
     }
     words
 }

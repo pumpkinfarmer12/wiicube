@@ -7,7 +7,7 @@ So far it has been run on a Mac only. Linux should work the same.
 | --- | --- | --- |
 | Tools | `./dev.sh setup` | Installs the right Rust with rustup, and fetches the Wii U's standard library and `cargo-wiiu` into `.tools/` |
 | Game data | `./dev.sh packs` | Makes `packs/blocks.pack` and `packs/sounds.pack` from your Minecraft |
-| App | `./dev.sh build` | Builds the app (`horizon-wiiu.rpx`) |
+| App | `./dev.sh build` | Builds the app (`wiicube.rpx`) |
 
 To start over, delete `.tools/` and `packs/`.
 
@@ -41,7 +41,7 @@ packs themselves with `./dev.sh packs`, from the same version of this repository
 
 ## How it works
 
-The Wii U isn't a target that Rust knows. `horizon-wiiu/powerpc-nintendo-cafe.json` describes it, and Cargo builds
+The Wii U isn't a target that Rust knows. `wiicube/powerpc-nintendo-cafe.json` describes it, and Cargo builds
 [rust-wiiu](https://github.com/rust-wiiu/rust)'s standard library together with the app. Four things differ from a
 usual build:
 

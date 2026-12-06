@@ -13,7 +13,7 @@ offline name, on servers that don't check accounts.
    a. Open https://portal.azure.com and sign in with a Microsoft account (it needn't be the one you
       play with). If it asks you to set up a directory or a free Azure account first, do that.
    b. Search for "App registrations" and choose New registration.
-   c. Name: players see it when they sign in. Choose your own, for example "Horizon Console". It must not
+   c. Name: players see it when they sign in. Choose your own, for example "WiiCube Console". It must not
       contain Mojang, Minecraft, Microsoft, Live, Xbox, Discord or Hypixel.
    d. Supported account types: "Personal Microsoft accounts only" (it may say "Personal accounts only").
    e. Leave the redirect URI empty. Register.
@@ -51,7 +51,7 @@ offline name, on servers that don't check accounts.
 
 3. Give the game the ID
 
-   Open wiiu/horizon/config.txt on the SD card. If there is a line that starts with microsoft_app, put the
+   Open wiiu/wiicube/config.txt on the SD card. If there is a line that starts with microsoft_app, put the
    ID behind it; else add the line:
 
    microsoft_app = 00000000-0000-0000-0000-000000000000
@@ -67,7 +67,7 @@ Good to know
 - You then play under your real name, with your skin. For a server in offline mode that is another player
   than the one you were before: inventory, position, permissions and whitelist go by name there. For an
   online-mode server you are the same player as on your computer.
-- The sign-in is in wiiu/horizon/account.dat. It is locked to your console, but don't share it.
+- The sign-in is in wiiu/wiicube/account.dat. It is locked to your console, but don't share it.
   Options, Account, Sign Out deletes it. To end it from elsewhere, open https://microsoft.com/consent and
   take the app's access away.
 - The console's clock must be about right (a wrong time zone is fine).

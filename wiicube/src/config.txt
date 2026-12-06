@@ -1,4 +1,4 @@
-# Horizon for Wii U. Lines starting with # are notes. The game's own menus change all of this too.
+# WiiCube. Lines starting with # are notes. The game's own menus change all of this too.
 
 # Servers for the list, one a line: "server = address", or "server = Name @ address".
 server =

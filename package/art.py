@@ -8,13 +8,14 @@ import zlib
 SKY_TOP, SKY_LOW, SUN = (24, 30, 42), (92, 108, 132), (244, 178, 92)
 GROUND = [(38, 42, 48), (44, 48, 55), (33, 37, 43)]
 LETTERS = {
-    "H": ["1001", "1001", "1111", "1001", "1001"],
-    "O": ["1111", "1001", "1001", "1001", "1111"],
-    "R": ["1110", "1001", "1110", "1010", "1001"],
+    "W": ["10001", "10001", "10101", "10101", "01010"],
     "I": ["1", "1", "1", "1", "1"],
-    "Z": ["1111", "0001", "0110", "1000", "1111"],
-    "N": ["1001", "1101", "1011", "1001", "1001"],
+    "C": ["1111", "1000", "1000", "1000", "1111"],
+    "U": ["1001", "1001", "1001", "1001", "1111"],
+    "B": ["1110", "1001", "1110", "1001", "1110"],
+    "E": ["1111", "1000", "1110", "1000", "1111"],
 }
+NAME = "WIICUBE"
 
 
 def png(path, w, h, at):
@@ -30,9 +31,9 @@ def scene(w, h, block, word):
     letters = set()
     if word:
         s = max(block // 4, 1)
-        width = sum(len(LETTERS[c][0]) + 1 for c in "HORIZON") - 1
+        width = sum(len(LETTERS[c][0]) + 1 for c in NAME) - 1
         x0, y0 = (w - width * s) // 2, horizon + (h - horizon - 5 * s) // 2 + block // 2
-        for c in "HORIZON":
+        for c in NAME:
             for j, row in enumerate(LETTERS[c]):
                 letters |= {(x0 // 1 + i * s + a, y0 + j * s + b) for i, v in enumerate(row) if v == "1" for a in range(s) for b in range(s)}
             x0 += (len(LETTERS[c][0]) + 1) * s

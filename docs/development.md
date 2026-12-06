@@ -2,15 +2,15 @@
 
 | Folder | What it is |
 | --- | --- |
-| `horizon-wiiu/` | The app: GX2 renderer, GamePad, sound, menus, network thread, sign-in |
-| `horizon-wiiu-prepare/` | Runs on the computer; makes the packs |
+| `wiicube/` | The app: GX2 renderer, GamePad, sound, menus, network thread, sign-in |
+| `wiicube-prepare/` | Runs on the computer; makes the packs |
 | `vendor/horizon/` | Horizon's crates, with the changes the Wii U needs ([list](../vendor/horizon/README.md)) |
 | `vendor/unwinding/` | For panics: the unwinding crate, with support for the Wii U's processor |
-| `shaders/` | GLSL sources; `./dev.sh shaders` compiles them to the `.gsh` files in `horizon-wiiu/src`, with [CafeGLSL](https://github.com/Exzap/CafeGLSL) |
+| `shaders/` | GLSL sources; `./dev.sh shaders` compiles them to the `.gsh` files in `wiicube/src`, with [CafeGLSL](https://github.com/Exzap/CafeGLSL) |
 | `package/` | Texts for the SD card, and `art.py`, which draws the icon and start-up pictures |
 | `tools/` | Steps of the build, and a stand-in for Microsoft's services |
 
-Each file in `horizon-wiiu/src` starts with what it is for; begin with `main.rs`. The console is big-endian, has three
+Each file in `wiicube/src` starts with what it is for; begin with `main.rs`. The console is big-endian, has three
 cores, 32-bit atomics only and no memory protection below a stack. `horizon-atomic` stands in for 64-bit atomics and
 for `thread_local!`. Start threads with `sys::thread`, which gives them a stack that is large enough.
 
@@ -55,7 +55,7 @@ involved.
 1. `python3 tools/services.py test-online/services` (it needs `openssl`).
 2. Start a server with `online-mode=true` and
    `java -Dminecraft.api.discovery.host=http://127.0.0.1:8099/discovery -jar server.jar`.
-3. On Cemu's card put `http://127.0.0.1:8099` into `wiiu/horizon/services.txt` and `microsoft_app = test-app` into
+3. On Cemu's card put `http://127.0.0.1:8099` into `wiiu/wiicube/services.txt` and `microsoft_app = test-app` into
    `config.txt`. Only demo builds look at `services.txt`.
 4. Sign in in the app, and `curl 127.0.0.1:8099/approve` in place of typing the code. The start of the script lists
    how to make things fail.

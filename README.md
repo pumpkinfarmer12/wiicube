@@ -1,4 +1,4 @@
-# Horizon for Wii U
+# WiiCube
 
 Play Minecraft: Java Edition 26.3 on your Wii U. Join Java servers on the TV or the GamePad.
 
@@ -14,16 +14,16 @@ single player yet.
 ## Build
 
 ```sh
-git clone https://github.com/pumpkinfarmer12/horizon-wiiu.git
-cd horizon-wiiu
+git clone https://github.com/pumpkinfarmer12/wiicube.git
+cd wiicube
 ./build.sh
 ```
 
 ## Install
 
-1. Copy `sdcard/wiiu/apps/horizon` into `wiiu/apps` on the SD card.
-2. Copy `sdcard/wiiu/horizon` into `wiiu` on the SD card.
-3. Start Horizon from the Wii U Menu.
+1. Copy `sdcard/wiiu/apps/wiicube` into `wiiu/apps` on the SD card.
+2. Copy `sdcard/wiiu/wiicube` into `wiiu` on the SD card.
+3. Start WiiCube from the Wii U Menu.
 
 Don't replace the card's whole `wiiu` folder. Aroma is in there.
 

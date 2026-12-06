@@ -109,7 +109,7 @@ pub fn ask(method: &str, url: &str, headers: &[(&str, &str)], body: &str) -> Res
             let _ = other.shutdown(Shutdown::Both);
         }
     });
-    let mut request = format!("{method} /{path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: horizon-wiiu\r\nAccept: application/json\r\nConnection: close\r\n");
+    let mut request = format!("{method} /{path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: wiicube\r\nAccept: application/json\r\nConnection: close\r\n");
     for (k, v) in headers {
         request += &format!("{k}: {v}\r\n");
     }

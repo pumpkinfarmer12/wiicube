@@ -22,7 +22,7 @@ use crate::sys;
 
 /// Who the game is to Microsoft, if it was built knowing that; `config.txt` can say so too. Not a
 /// secret, but one's own: see `MICROSOFT SIGN-IN.txt`.
-pub const APP: Option<&str> = option_env!("HORIZON_MSA_CLIENT_ID");
+pub const APP: Option<&str> = option_env!("WIICUBE_MSA_CLIENT_ID");
 
 const MICROSOFT: &str = "https://login.microsoftonline.com/consumers/oauth2/v2.0";
 const XBOX: &str = "https://user.auth.xboxlive.com/user/authenticate";

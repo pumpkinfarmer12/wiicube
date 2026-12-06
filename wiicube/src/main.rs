@@ -1,10 +1,10 @@
-//! Horizon on the Wii U: a GX2 renderer drawing the server's world on the TV and the GamePad as Java
+//! WiiCube: a GX2 renderer drawing the server's world on the TV and the GamePad as Java
 //! draws it, and the player in it (controls in `game.rs`; the free camera in the game menu flies with
 //! the left stick, ZR / ZL up and down, R for speed).
 //!
 //! It joins a server from its list (kept in `config.txt`), and draws the chunks it sends with the
-//! textures and models from `blocks.pack` and the sounds from `sounds.pack` (`horizon-wiiu-prepare`
-//! builds both), in `wiiu/horizon/` on the SD card. `log.txt` there tells what happened.
+//! textures and models from `blocks.pack` and the sounds from `sounds.pack` (`wiicube-prepare`
+//! builds both), in `wiiu/wiicube/` on the SD card. `log.txt` there tells what happened.
 
 #![feature(alloc_error_hook)]
 
@@ -211,11 +211,11 @@ fn touch(s: &vpad::Status) -> Option<(f32, f32)> {
     (p.touched != 0).then(|| (f32::from(p.x) / 1280.0 * ui::WIDTH, f32::from(p.y) / 720.0 * ui::HEIGHT))
 }
 
-/// Built with `HORIZON_DEMO=1`, the GamePad is played from `pad.txt` on the SD card, for testing
+/// Built with `WIICUBE_DEMO=1`, the GamePad is played from `pad.txt` on the SD card, for testing
 /// without a controller (`dev.sh pad`). It holds a number, a time in milliseconds and what to hold
 /// for that long: button names, `lx=`, `ly=`, `rx=`, `ry=` for the sticks, `touch=x,y` in GUI
 /// pixels, `say=` for something to say (with _ for spaces), `type=` for what a keyboard has in it. A new number makes it count again.
-const DEMO: bool = option_env!("HORIZON_DEMO").is_some();
+const DEMO: bool = option_env!("WIICUBE_DEMO").is_some();
 
 #[derive(Default)]
 struct Script {
@@ -346,7 +346,7 @@ static HEAP: heap::Heap = heap::Heap::new();
 fn main() {
     sys::start();
     sys::place(sys::Core::Draw, 16);
-    say!("Horizon for Wii U {}", env!("CARGO_PKG_VERSION"));
+    say!("WiiCube {}", env!("CARGO_PKG_VERSION"));
     unsafe {
         proc_ui::init(Some(foreground::ready_to_release));
     }
@@ -368,7 +368,7 @@ fn main() {
     }
     let pack = pack::Pack::load().unwrap_or_else(|e| {
         sys::stop(&format!(
-            "Horizon can't find its game data.\n\n{e}\n\nMake blocks.pack on the computer with horizon-wiiu-prepare and\ncopy it to the SD card as wiiu/horizon/blocks.pack.\n\nHold POWER to turn the console off."
+            "WiiCube can't find its game data.\n\n{e}\n\nMake blocks.pack on the computer with wiicube-prepare and\ncopy it to the SD card as wiiu/wiicube/blocks.pack.\n\nHold POWER to turn the console off."
         ))
     });
     say!("game data loaded in {:.1} s", started.elapsed().as_secs_f32());

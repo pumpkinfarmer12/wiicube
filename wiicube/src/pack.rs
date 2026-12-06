@@ -1,5 +1,5 @@
 //! The block pack: how every block state is drawn and behaves, the block textures, and one image
-//! with the font, the HUD's sprites and an icon for every item. `horizon-wiiu-prepare` builds it on
+//! with the font, the HUD's sprites and an icon for every item. `wiicube-prepare` builds it on
 //! the Mac from the player's own game files; the app reads it from the SD card, so the app carries
 //! nothing of Mojang's.
 //!
@@ -30,7 +30,7 @@ use horizon_mobs::{Animation, Animations, Key};
 use crate::math::Place;
 use crate::pictures::Recipe;
 
-pub const PATH: &str = "/vol/external01/wiiu/horizon/blocks.pack";
+pub const PATH: &str = "/vol/external01/wiiu/wiicube/blocks.pack";
 const VERSION: u32 = 12;
 const STATE_BYTES: usize = 16;
 const QUAD_BYTES: usize = 38;

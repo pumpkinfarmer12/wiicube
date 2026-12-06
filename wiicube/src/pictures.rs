@@ -10,7 +10,7 @@ use crate::math::Random;
 use crate::pack::{Interface, Item, Wardrobe};
 use crate::things::GLINT;
 
-/// How an item's picture is put together (horizon-wiiu-prepare's pictures.rs).
+/// How an item's picture is put together (wiicube-prepare's pictures.rs).
 #[derive(Clone, Debug, Default)]
 pub struct Recipe {
     pub layers: Vec<Layer>,

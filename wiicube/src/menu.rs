@@ -880,7 +880,7 @@ impl Front {
         }
         let playing_hint = matches!(self.page, Page::Title);
         if playing_hint {
-            c.text("Horizon for Wii U, Java Edition 26.3", 2.0, HEIGHT - 10.0, WHITE);
+            c.text("WiiCube, Java Edition 26.3", 2.0, HEIGHT - 10.0, WHITE);
             let t = "Not affiliated with Mojang or Microsoft";
             c.text(t, WIDTH - 2.0 - c.width(t), HEIGHT - 10.0, WHITE);
         }

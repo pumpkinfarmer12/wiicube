@@ -404,7 +404,7 @@ impl Engine {
                 next = rx.try_recv().ok();
             }
             self.tidy();
-            if option_env!("HORIZON_DEMO").is_some() && told.elapsed().as_secs() >= 10 {
+            if option_env!("WIICUBE_DEMO").is_some() && told.elapsed().as_secs() >= 10 {
                 told = Instant::now();
                 self.tell();
             }
@@ -653,7 +653,7 @@ impl Engine {
                 None => return,
             },
         };
-        if option_env!("HORIZON_DEMO").is_some() {
+        if option_env!("WIICUBE_DEMO").is_some() {
             crate::say!("heard {:?} {:.2} {:.2}", self.by_name.iter().find(|n| *n.1 == event).map(|n| n.0), c.volume, c.pitch);
         }
         let Some((file, (volume, pitch, far))) = self.choose(event) else { return };

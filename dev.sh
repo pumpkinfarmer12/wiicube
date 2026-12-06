@@ -22,8 +22,8 @@ if [ -f "$W/.env" ]; then
   done < "$W/.env"
 fi
 # The app looks at whether these are there at all, when it is compiled.
-[ -n "$HORIZON_MSA_CLIENT_ID" ] || unset HORIZON_MSA_CLIENT_ID
-unset HORIZON_DEMO
+[ -n "$WIICUBE_MSA_CLIENT_ID" ] || unset WIICUBE_MSA_CLIENT_ID
+unset WIICUBE_DEMO
 
 if [ "$(uname)" = Darwin ]; then
   : "${CEMU:=/Applications/Cemu.app/Contents/MacOS/Cemu}" "${CEMU_DATA:=$HOME/Library/Application Support/Cemu}"
@@ -33,9 +33,9 @@ fi
 : "${GLSLCOMPILER:=glslcompiler}" "${PACKS:=$W/packs}"
 # Where rustup is when it isn't on the PATH.
 PATH="$PATH:${CARGO_HOME:-$HOME/.cargo}/bin:/opt/homebrew/opt/rustup/bin:/usr/local/opt/rustup/bin"
-CARD="$CEMU_DATA/sdcard/wiiu/horizon"
+CARD="$CEMU_DATA/sdcard/wiiu/wiicube"
 LOG="$CEMU_DATA/log.txt"
-REL="$W/horizon-wiiu/target/powerpc-nintendo-cafe/release/horizon-wiiu"
+REL="$W/wiicube/target/powerpc-nintendo-cafe/release/wiicube"
 
 
 # What building takes besides rustup, git and Python, each at the version that is known to work. The compiler is the
@@ -75,7 +75,7 @@ setup() {
 }
 packs() { # unless there are some already, made by this version of the tool
   if [ -f "$PACKS/sounds.pack" ] && [ -f "$PACKS/blocks.pack" ] \
-    && [ -z "$(find "$W/horizon-wiiu-prepare/src" -newer "$PACKS/blocks.pack")" ]; then return; fi
+    && [ -z "$(find "$W/wiicube-prepare/src" -newer "$PACKS/blocks.pack")" ]; then return; fi
   mkdir -p "$PACKS" && PACKS=$(cd "$PACKS" && pwd) || exit 1
   H="$W/vendor/horizon"
   # The game's own program tells what the blocks and items are like. Half of that is in the server's.
@@ -90,15 +90,15 @@ packs() { # unless there are some already, made by this version of the tool
     tail -5 "$T/game.txt" >&2
     fail "couldn't read it. Minecraft: Java Edition 26.3 must have been played once from the official launcher. All of it: $T/game.txt"; }
   step "Making the packs"
-  (cd "$W/horizon-wiiu-prepare" && cargo run -q --release --locked -- "$H/.local/horizon-client/26.3" "$PACKS/blocks.pack") \
+  (cd "$W/wiicube-prepare" && cargo run -q --release --locked -- "$H/.local/horizon-client/26.3" "$PACKS/blocks.pack") \
     > "$T/packs.txt" 2>&1 || { tail -5 "$T/packs.txt" >&2; fail "couldn't make them. All of it: $T/packs.txt"; }
   rm -rf "$H/.local" # over 1 GB, and quickly made again
 }
 build() { # [demo | strict]
   setup
   step "Building the app"
-  [ "$1" = demo ] && export HORIZON_DEMO=1
-  (cd "$W/horizon-wiiu" && __CARGO_TESTS_ONLY_SRC_ROOT="$T/rust/library" cargo build --release --locked) || exit 1
+  [ "$1" = demo ] && export WIICUBE_DEMO=1
+  (cd "$W/wiicube" && __CARGO_TESTS_ONLY_SRC_ROOT="$T/rust/library" cargo build --release --locked) || exit 1
   python3 "$W/tools/espresso-atomics.py" "$REL.elf" && python3 "$W/tools/hide-home.py" "$REL.elf" "$1" \
     && "$T/bin/cargo-wiiu" wiiu rpx "$REL.elf" > /dev/null && python3 "$W/tools/main-stack.py" "$REL.rpx" \
     || fail "the program was built, but not made into an RPX"
@@ -114,24 +114,24 @@ package)
   # (One for others mustn't have your name in it.)
   if [ "$2" = bare ]; then build strict; else build; fi
   step "Putting it together"
-  SD="$OUT/wiiu"; mkdir -p "$SD/apps/horizon" "$SD/horizon"
+  SD="$OUT/wiiu"; mkdir -p "$SD/apps/wiicube" "$SD/wiicube"
   python3 "$W/package/art.py" "$W/package" || exit 1
-  "$T/bin/cargo-wiiu" wiiu wuhb "$REL.rpx" "$SD/apps/horizon/horizon.wuhb" --name Horizon --icon "$W/package/icon.png" \
+  "$T/bin/cargo-wiiu" wiiu wuhb "$REL.rpx" "$SD/apps/wiicube/wiicube.wuhb" --name WiiCube --icon "$W/package/icon.png" \
     --tv-image "$W/package/tv.png" --drc-image "$W/package/gamepad.png" > /dev/null || exit 1
-  cp "$W/horizon-wiiu/src/config.txt" "$SD/horizon/" || exit 1
-  [ "$2" = bare ] || cp "$PACKS/blocks.pack" "$PACKS/sounds.pack" "$SD/horizon/" || exit 1
+  cp "$W/wiicube/src/config.txt" "$SD/wiicube/" || exit 1
+  [ "$2" = bare ] || cp "$PACKS/blocks.pack" "$PACKS/sounds.pack" "$SD/wiicube/" || exit 1
   cp "$W/package/READ ME.txt" "$W/package/MICROSOFT SIGN-IN.txt" "$OUT/" || exit 1
   python3 "$W/tools/licenses.py" "$OUT/LICENSES.txt" "$RUST" || exit 1
   if [ "$2" = bare ]; then echo "Done: $OUT"; else
     echo "Done. Copy these two folders onto your SD card:"
-    echo "  sdcard/wiiu/apps/horizon   into the card's wiiu/apps"
-    echo "  sdcard/wiiu/horizon        into the card's wiiu"
+    echo "  sdcard/wiiu/apps/wiicube   into the card's wiiu/apps"
+    echo "  sdcard/wiiu/wiicube        into the card's wiiu"
     echo "Don't replace the card's whole wiiu folder: Aroma is in it. Don't share the .pack files: they are Mojang's."
   fi ;;
 shaders)
   need "$GLSLCOMPILER" "CafeGLSL's glslcompiler" GLSLCOMPILER
   for s in terrain:terrain dynamic:dynamic dynamic:dynamic_blocks hud:hud ui:ui; do
-    "$GLSLCOMPILER" -vs "$W/shaders/${s%:*}.vert" -ps "$W/shaders/${s#*:}.frag" -o "$W/horizon-wiiu/src/${s#*:}.gsh" || exit 1
+    "$GLSLCOMPILER" -vs "$W/shaders/${s%:*}.vert" -ps "$W/shaders/${s#*:}.frag" -o "$W/wiicube/src/${s#*:}.gsh" || exit 1
   done ;;
 run)
   need "$CEMU" Cemu CEMU
@@ -142,7 +142,7 @@ run)
     [ -f "$PACKS/$f" ] || [ -f "$CARD/$f" ] || fail "no $f yet: dev.sh packs"
     [ ! -f "$PACKS/$f" ] || cmp -s "$PACKS/$f" "$CARD/$f" || cp "$PACKS/$f" "$CARD/" || exit 1
   done
-  [ -f "$CARD/config.txt" ] || cp "$W/horizon-wiiu/src/config.txt" "$CARD/"
+  [ -f "$CARD/config.txt" ] || cp "$W/wiicube/src/config.txt" "$CARD/"
   # Cemu 2.6's recompiler gets some of our code wrong (comparisons made of carries), so things
   # break that work on a console; the interpreter is right. "run fast" is for timing only.
   mode=--force-interpreter; [ "$2" = fast ] && mode=

@@ -2,8 +2,7 @@
 //! signed in), answers what a
 //! client must answer, and passes chunks and block changes to the mesher.
 //!
-//! It says it is `horizon-wiiu` (minecraft:brand), so the HorizonWiiU server plugin gives it the
-//! console's view distance and entity budget.
+//! It says it is `wiicube` (minecraft:brand).
 //!
 //! What a chunk means depends on the server: the world's height comes from the dimension type the
 //! player is in (registry data during configuration, then Login and Respawn), and the biome
@@ -41,7 +40,7 @@ use crate::world::{BiomeColors, Column, Layout};
 /// silent connection by itself, so the render loop watches this.
 pub static HEARD: AtomicU32 = AtomicU32::new(0);
 
-pub const BRAND: &str = "horizon-wiiu";
+pub const BRAND: &str = "wiicube";
 /// Chunks a tick the server may send: a fixed rate the console's mesher keeps up with (vanilla
 /// measures how long its batches take instead).
 const CHUNKS_PER_TICK: f32 = 9.0;

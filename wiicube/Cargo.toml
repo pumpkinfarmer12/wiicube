@@ -1,9 +1,9 @@
 [package]
-name = "horizon-wiiu"
+name = "wiicube"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
-description = "Horizon on the Wii U: the app (GX2 renderer, GamePad input, ProcUI loop)"
+description = "WiiCube: the app (GX2 renderer, GamePad input, ProcUI loop)"
 publish = false
 
 # Its own workspace, built with the cafe toolchain.

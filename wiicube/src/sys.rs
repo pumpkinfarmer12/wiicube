@@ -13,7 +13,9 @@ use cafe_sys::vpad::Button;
 use crate::controls::{ACTIONS, BUTTONS, Binds};
 use crate::queue::{self, Sender};
 
-pub const FOLDER: &str = "/vol/external01/wiiu/horizon";
+pub const FOLDER: &str = "/vol/external01/wiiu/wiicube";
+/// Where the app kept its files when it was called Horizon.
+const OLD_FOLDER: &str = "/vol/external01/wiiu/horizon";
 
 static LOG: OnceLock<Sender<Line>> = OnceLock::new();
 
@@ -119,16 +121,43 @@ pub fn wake() {
     GATE.1.notify_all();
 }
 
+/// Moves what an older version left in `wiiu/horizon` to the new folder, before anything reads it.
+/// The player's own files (settings, sign-in) win over the fresh ones a new package brings; for
+/// the rest, what the new folder already has stays.
+fn move_old() -> usize {
+    const OWN: [&str; 3] = ["config.txt", "account.dat", "services.txt"];
+    let Ok(old) = fs::read_dir(OLD_FOLDER) else { return 0 };
+    let _ = fs::create_dir_all(FOLDER);
+    let mut moved = 0;
+    for entry in old.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let to = format!("{FOLDER}/{name}");
+        if OWN.contains(&name.as_str()) {
+            let _ = fs::remove_file(&to);
+        }
+        if !fs::exists(&to).unwrap_or(true) && fs::rename(entry.path(), &to).is_ok() {
+            moved += 1;
+        }
+    }
+    // Only if nothing is left in it.
+    let _ = fs::remove_dir(OLD_FOLDER);
+    moved
+}
+
 /// Starts the log file (written by its own thread: the SD card is slow) and makes a panic leave
 /// `crash.txt` and show its message.
 pub fn start() {
     horizon_cafe::start();
     // Not a panic: there is no memory for one.
-    std::alloc::set_alloc_error_hook(|_| fatal(c"Horizon stopped: out of memory."));
+    std::alloc::set_alloc_error_hook(|_| fatal(c"WiiCube stopped: out of memory."));
     // Used, so the linker keeps it.
     std::hint::black_box(espresso_stubs as *const ());
+    let moved = move_old();
     let (tx, rx) = queue::channel::<Line>();
     let _ = LOG.set(tx);
+    if moved > 0 {
+        say!("moved {moved} files from wiiu/horizon");
+    }
     let _ = thread("log").spawn(move || {
         place(Core::Workers, 24);
         let _ = fs::create_dir_all(FOLDER);
@@ -164,7 +193,7 @@ pub fn start() {
     });
     std::panic::set_hook(Box::new(|info| {
         let who = std::thread::current().name().unwrap_or("?").to_string();
-        let text = format!("Horizon stopped ({who}): {info}");
+        let text = format!("WiiCube stopped ({who}): {info}");
         stop(&text);
     }));
 }

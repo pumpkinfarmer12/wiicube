@@ -1,3 +1,3 @@
 #!/bin/sh
-# Builds Horizon for your Wii U, with everything that takes, into sdcard/. Safe to run again: it does only what is new.
+# Builds WiiCube for your Wii U, with everything that takes, into sdcard/. Safe to run again: it does only what is new.
 exec sh "$(dirname "$0")/dev.sh" package "$@"

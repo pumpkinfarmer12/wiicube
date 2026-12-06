@@ -1,6 +1,6 @@
 //! The end poem and the credits after leaving the End (WinScreen). The words come from the pack:
-//! horizon.end_poem, horizon.credits.N (lines that start with C are centred, L not) and
-//! horizon.postcredits.
+//! wiicube.end_poem, wiicube.credits.N (lines that start with C are centred, L not) and
+//! wiicube.postcredits.
 
 use crate::controls::Controls;
 use crate::draw::{Draw, Images, Img, Mode, Phase, Vertex};
@@ -70,16 +70,16 @@ impl Credits {
     fn make(&mut self, c: &Canvas, words: &Words, name: &str) {
         self.made = true;
         if self.poem {
-            self.poem_lines(c, words.get("horizon.end_poem").map_or("", |s| s.as_str()), name);
+            self.poem_lines(c, words.get("wiicube.end_poem").map_or("", |s| s.as_str()), name);
         }
-        for part in (0..).map_while(|i| words.get(&format!("horizon.credits.{i}"))) {
+        for part in (0..).map_while(|i| words.get(&format!("wiicube.credits.{i}"))) {
             for line in part.lines() {
                 let (kind, rest) = line.split_at(line.chars().next().map_or(0, char::len_utf8));
                 self.lines.push((rest.to_string(), kind == "C"));
             }
         }
         if self.poem {
-            self.poem_lines(c, words.get("horizon.postcredits").map_or("", |s| s.as_str()), name);
+            self.poem_lines(c, words.get("wiicube.postcredits").map_or("", |s| s.as_str()), name);
         }
     }
 

@@ -31,7 +31,7 @@ OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
 def linked():
     meta = json.loads(subprocess.run(
         ["rustup", "run", sys.argv[2], "cargo", "metadata", "--locked", "--filter-platform", TARGET, "--format-version", "1"],
-        cwd=f"{ROOT}/horizon-wiiu", stdout=subprocess.PIPE, check=True).stdout)
+        cwd=f"{ROOT}/wiicube", stdout=subprocess.PIPE, check=True).stdout)
     packages = {p["id"]: p for p in meta["packages"]}
     nodes = {n["id"]: n for n in meta["resolve"]["nodes"]}
     seen, todo = set(), [meta["resolve"]["root"]]
@@ -63,9 +63,9 @@ for p in linked():
     for text in texts(p):
         groups.setdefault(text, []).append(f"{p['name']} {p['version']} ({p['license']})")
 with open(sys.argv[1], "w", encoding="utf-8") as out:
-    out.write("Horizon for Wii U is made with the software below. Each part is under its own license.\n")
+    out.write("WiiCube is made with the software below. Each part is under its own license.\n")
     rule = "\n" + "=" * 100 + "\n"
-    out.write(rule + "Horizon for Wii U\n\n" + open(f"{ROOT}/LICENSE", encoding="utf-8").read())
+    out.write(rule + "WiiCube\n\n" + open(f"{ROOT}/LICENSE", encoding="utf-8").read())
     out.write(rule + "Horizon (https://playhorizon.dev), changed for the Wii U\n\n")
     out.write(open(f"{ROOT}/vendor/horizon/LICENSE", encoding="utf-8").read())
     out.write(rule + "The Rust standard library, with the unwinding crate (its author: Gary Guo). Copyright (c) The Rust\n"

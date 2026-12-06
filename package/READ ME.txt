@@ -1,19 +1,23 @@
-Horizon for Wii U: how to try it
+WiiCube: how to try it
 
 You need a Wii U with Aroma (https://aroma.foryour.cafe) and a Minecraft Java 26.3 server that the
 console can reach. Servers that check Microsoft accounts (online-mode=true, as most are) need a sign-in
 first, and that a little paperwork, once: see MICROSOFT SIGN-IN.txt.
 
 1. Copy two folders onto the SD card (about 420 MB, most of it sounds):
-     wiiu/apps/horizon   into the card's   wiiu/apps
-     wiiu/horizon        into the card's   wiiu
+     wiiu/apps/wiicube   into the card's   wiiu/apps
+     wiiu/wiicube        into the card's   wiiu
    DON'T replace the card's whole "wiiu" folder: Aroma is in it, and a Mac's "Replace" deletes it.
-2. Put the card in the console and start Horizon from the Wii U Menu.
+2. Put the card in the console and start WiiCube from the Wii U Menu.
 3. Choose Multiplayer, Add Server, type its address, then join it from the list.
 
-A newer version: replace wiiu/apps/horizon/horizon.wuhb AND blocks.pack in wiiu/horizon (they belong
+A newer version: replace wiiu/apps/wiicube/wiicube.wuhb AND blocks.pack in wiiu/wiicube (they belong
 together), and sounds.pack if it changed. Keep the card's own config.txt: your servers and settings
 are in it.
+
+Had it when it was called Horizon? WiiCube moves your settings and packs from wiiu/horizon by
+itself the first time it starts. Then delete wiiu/apps/horizon (the old app),
+and wiiu/horizon if it is still there.
 
 Servers behind Velocity or another proxy work, also switching between them, in online mode too once you
 are signed in. Without a sign-in the proxy must let the player in as it is (online-mode=false, or a
@@ -41,15 +45,15 @@ The inventory on the GamePad: Options, Video Settings, GamePad: Inventory. The G
 inventory and nothing else, always ready to be touched, and the TV never shows it.
 
 If something goes wrong
-  wiiu/horizon/log.txt    what it did, and how fast it ran
-  wiiu/horizon/crash.txt  why it stopped, if it did
-If the console hangs, hold POWER for four seconds. Horizon only writes to wiiu/horizon on the card.
+  wiiu/wiicube/log.txt    what it did, and how fast it ran
+  wiiu/wiicube/crash.txt  why it stopped, if it did
+If the console hangs, hold POWER for four seconds. WiiCube only writes to wiiu/wiicube on the card.
 If it runs slowly, turn the render distance down under Options, Video Settings, and join again.
 The frame rate can be shown from the same place.
 
-blocks.pack and sounds.pack in wiiu/horizon are made from your own copy of Minecraft. Don't share them,
+blocks.pack and sounds.pack in wiiu/wiicube are made from your own copy of Minecraft. Don't share them,
 nor account.dat, which is your sign-in.
-Without sounds.pack the game works, silently. Without blocks.pack it doesn't start: if you got Horizon without
+Without sounds.pack the game works, silently. Without blocks.pack it doesn't start: if you got WiiCube without
 the packs, get the project's source code and make them from your own game with: ./dev.sh packs
 
 LICENSES.txt has the notices of the software this is made with.

@@ -2,8 +2,8 @@
 
 ## On the console: `config.txt`
 
-`wiiu/horizon/config.txt` on the SD card. The app makes it if it is missing, and its own menus change everything in
-it except `microsoft_app`. The [file it starts with](../horizon-wiiu/src/config.txt) explains each line.
+`wiiu/wiicube/config.txt` on the SD card. The app makes it if it is missing, and its own menus change everything in
+it except `microsoft_app`. The [file it starts with](../wiicube/src/config.txt) explains each line.
 
 | Name | Meaning | At first |
 | --- | --- | --- |
@@ -16,7 +16,7 @@ it except `microsoft_app`. The [file it starts with](../horizon-wiiu/src/config.
 | `gamepad` | What the GamePad shows: `same`, `sharp` or `inventory` | `same` |
 | `show_fps` | The frame rate in the corner | no |
 
-Other files the app writes to `wiiu/horizon`: `log.txt`, `log-before.txt` (the run before), `crash.txt` and
+Other files the app writes to `wiiu/wiicube`: `log.txt`, `log-before.txt` (the run before), `crash.txt` and
 `account.dat`, which is the sign-in. **Never share `account.dat`.** It is sealed with a key made from the console's
 serial number, but treat it like a password.
 
@@ -27,7 +27,7 @@ None is required.
 
 | Name | Meaning | Without it |
 | --- | --- | --- |
-| `HORIZON_MSA_CLIENT_ID` | The app ID to build in | none: no sign-in, unless `config.txt` has an ID |
+| `WIICUBE_MSA_CLIENT_ID` | The app ID to build in | none: no sign-in, unless `config.txt` has an ID |
 | `HORIZON_MINECRAFT_DIR` | The folder of your Minecraft | the official launcher's usual place |
 | `PACKS` | Where the packs are | `packs/` |
 | `GLSLCOMPILER` | CafeGLSL's compiler, for changing shaders | looked for on the `PATH` |
