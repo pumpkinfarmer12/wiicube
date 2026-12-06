@@ -3,11 +3,8 @@
 # Servers for the list, one a line: "server = address", or "server = Name @ address".
 server =
 
-# Your name on servers, as long as there is no app ID below to sign in with.
-name = WiiU
-
-# The Microsoft app ID that signing in goes through: "MICROSOFT SIGN-IN.txt" says how to get yours. Once
-# it is here, the game plays only with a signed-in account.
+# The Microsoft app ID that signing in goes through: "MICROSOFT SIGN-IN.txt" says how to get yours.
+# Nobody can play without one: the game plays only with a signed-in account that owns Java Edition.
 microsoft_app =
 
 # How far to see, in chunks (2 to 12). Lower is faster.

@@ -360,8 +360,8 @@ fn read_registry(r: &mut Registries, p: &configuration::RegistryData) {
 }
 
 /// Logs in, and says who the player is to this server.
-fn login(c: &mut Connection, host: &str, port: u16, name: &str, session: &Session, handed_on: bool) -> Result<(String, u128), String> {
-    let (name, uuid) = account::player(name)?;
+fn login(c: &mut Connection, host: &str, port: u16, session: &Session, handed_on: bool) -> Result<(String, u128), String> {
+    let (name, uuid) = account::player()?;
     c.send(
         &handshake::Serverbound::Intention(Intention {
             protocol: PROTOCOL_VERSION,
@@ -529,7 +529,6 @@ fn reason(tag: &Tag) -> String {
 pub fn run(
     host: String,
     port: u16,
-    name: String,
     view_distance: i8,
     known: Arc<Known>,
     entities: Entities,
@@ -547,7 +546,7 @@ pub fn run(
                 let _ = status.send(FromNet::Status(format!("no connection: {e}")));
                 "Can't connect to the server".to_string()
             })?;
-            let me = login(&mut c, &host, port, &name, &session, hops > 0)?;
+            let me = login(&mut c, &host, port, &session, hops > 0)?;
             let _ = status.send(FromNet::Status(if crate::DEMO { format!("logged in as {}", me.0) } else { "logged in".into() }));
             let (reader, writer) = c.split();
             let mut link = Split { reader, writer: Arc::new(Mutex::new(Line { writer, stage: Stage::Configuring })), at_work: None };

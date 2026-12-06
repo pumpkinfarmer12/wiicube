@@ -44,8 +44,9 @@ itself, writes chat, names and addresses to `log.txt`, and presses what `dev.sh 
 
 ## A server
 
-Use a server of your own on the computer, for example Paper for 26.3 with `online-mode=false` and
-`server-ip=127.0.0.1`. Don't test on other people's servers.
+Use a server of your own on the computer, for example Paper for 26.3 with `server-ip=127.0.0.1`. Don't test on
+other people's servers. The app plays only signed in: on Cemu, sign in through the stand-in below once (the sign-in
+stays on Cemu's card), and the server may then be in either mode.
 
 ## Sign-in without an account
 

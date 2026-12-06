@@ -352,11 +352,12 @@ fn main() {
     }
     let mut config = sys::Config::load();
     account::start(&config.microsoft_app);
+    account::check();
     // log.txt goes into bug reports: no names, addresses or chat in it, except in demo builds.
     if DEMO {
         say!("settings: {config:?}");
     } else {
-        say!("settings: {:?}", sys::Config { servers: Vec::new(), name: String::new(), microsoft_app: String::new(), ..config.clone() });
+        say!("settings: {:?}", sys::Config { servers: Vec::new(), microsoft_app: String::new(), ..config.clone() });
     }
     let started = Instant::now();
     let mut gfx = gfx::Gfx::init();
@@ -442,9 +443,9 @@ fn main() {
         let (host, port) = server.split();
         let view = config.view_distance;
         view_distance.store(i32::from(view), std::sync::atomic::Ordering::Relaxed);
-        let (name, known, entities, to_mesher) = (config.name.clone(), known.clone(), entities.clone(), to_mesher.clone());
+        let (known, entities, to_mesher) = (known.clone(), entities.clone(), to_mesher.clone());
         let (net_tx, net) = queue::channel();
-        crate::sys::thread("net").spawn(move || net::run(host, port, name, view, known, entities, net_tx, to_mesher)).unwrap();
+        crate::sys::thread("net").spawn(move || net::run(host, port, view, known, entities, net_tx, to_mesher)).unwrap();
         net
     };
     let mut front = menu::Front::new();

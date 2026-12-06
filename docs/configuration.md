@@ -8,8 +8,7 @@ it except `microsoft_app`. The [file it starts with](../wiicube/src/config.txt) 
 | Name | Meaning | At first |
 | --- | --- | --- |
 | `server` | A server for the list: an address, or `Name @ address`. One a line, as many as you like | none |
-| `name` | The name on offline-mode servers, as long as there is no app ID | `WiiU` |
-| `microsoft_app` | The app ID to sign in with | none |
+| `microsoft_app` | The app ID to sign in with. Nobody can play without one | none |
 | `view_distance` | Chunks, 2 to 12 | 8 |
 | `fov`, `sensitivity`, `invert_look` | Looking around | 70, 1.0, no |
 | `brightness`, `view_bobbing`, `clouds` | As in Java | 50, yes, yes |

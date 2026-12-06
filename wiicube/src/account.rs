@@ -31,6 +31,7 @@ const MINECRAFT: &str = "https://api.minecraftservices.com";
 const SESSION: &str = "https://sessionserver.mojang.com/session/minecraft/join";
 const SCOPE: &str = "XboxLive.signin offline_access";
 const FILE: &str = "account.dat";
+const NOT_OWNED: &str = "This account doesn't own Minecraft: Java Edition.";
 const AGAIN: &str = "Your sign-in has run out. In Options, Account: sign out, then sign in again.";
 const HOUR: i64 = 3_600_000;
 
@@ -119,14 +120,46 @@ pub fn me() -> Option<(String, u128)> {
     state().me.as_ref().map(|m| (m.name.clone(), m.uuid))
 }
 
-/// Who plays: the account, or in a game without sign-in whoever `config.txt` says, as servers that
-/// don't check know them.
-pub fn player(offline: &str) -> Result<(String, u128), String> {
-    match me() {
-        Some(me) => Ok(me),
-        None if possible() => Err("Sign in first: Options, Account.".into()),
-        None => Ok((offline.into(), horizon_protocol::crypto::offline_uuid(offline))),
+/// Who plays: only an account that signed in and owns the game, on every server, also those that
+/// don't check accounts. Mojang approves no app that lets anybody play without.
+pub fn player() -> Result<(String, u128), String> {
+    me().ok_or_else(|| match possible() {
+        true => "Sign in first: Options, Account.".into(),
+        false => "This WiiCube has no Microsoft app ID yet, so nobody can sign in or play: see MICROSOFT SIGN-IN.txt.".into(),
+    })
+}
+
+/// At every start: asks Minecraft's services again whether the account still owns the game (and
+/// renews its token when that is due). Without a network the last answer stands; a no signs out.
+pub fn check() {
+    if !possible() || me().is_none() {
+        return;
     }
+    let _ = sys::thread("account check").spawn(|| {
+        sys::place(sys::Core::Workers, 20);
+        let owns = fresh().and_then(|me| {
+            let a = stubborn(|| get(&format!("{MINECRAFT}/entitlements/mcstore"), &me.token))?;
+            if a.status != 200 {
+                return Err(format!("Couldn't see which games this account owns ({}).", a.status));
+            }
+            if owned(&a.json()) { Ok(()) } else { Err(NOT_OWNED.into()) }
+        });
+        match owns {
+            Ok(()) => crate::say!("account checked"),
+            Err(e) if e == NOT_OWNED => {
+                crate::say!("account check: {e}");
+                sign_out();
+                state().step = Step::Failed(e);
+            }
+            // Offline, most likely: as the last time.
+            Err(e) => crate::say!("account check: {e}"),
+        }
+    });
+}
+
+/// Whether Minecraft's answer about the account's games has Java Edition in it (Game Pass too).
+fn owned(v: &Value) -> bool {
+    v["items"].as_array().is_some_and(|l| l.iter().any(|i| matches!(i["name"].as_str(), Some("game_minecraft" | "product_minecraft"))))
 }
 
 pub fn step() -> Step {
@@ -323,13 +356,12 @@ fn finish(access: String, refresh: String, tell: &dyn Fn(&'static str) -> bool) 
     };
     let until = secure::now() + v["expires_in"].as_i64().unwrap_or(86400) * 1000;
     tell("Looking for your profile...");
-    let owned = stubborn(|| get(&format!("{MINECRAFT}/entitlements/mcstore"), &token))?;
-    if owned.status != 200 {
-        return Err(format!("Couldn't see which games this account owns ({}).", owned.status));
+    let owned_games = stubborn(|| get(&format!("{MINECRAFT}/entitlements/mcstore"), &token))?;
+    if owned_games.status != 200 {
+        return Err(format!("Couldn't see which games this account owns ({}).", owned_games.status));
     }
-    let has = owned.json()["items"].as_array().is_some_and(|l| l.iter().any(|i| matches!(i["name"].as_str(), Some("game_minecraft" | "product_minecraft"))));
-    if !has {
-        return Err("This account doesn't own Minecraft: Java Edition.".into());
+    if !owned(&owned_games.json()) {
+        return Err(NOT_OWNED.into());
     }
     let a = stubborn(|| get(&format!("{MINECRAFT}/minecraft/profile"), &token))?;
     if a.status == 404 {

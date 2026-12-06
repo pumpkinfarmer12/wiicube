@@ -2,8 +2,11 @@
 
 Play Minecraft: Java Edition 26.3 on your Wii U. Join Java servers on the TV or the GamePad.
 
-**Microsoft sign-in does not work right now**, so you can only join servers with `online-mode=false`. There is no
-single player yet.
+NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.
+
+You play with a Microsoft account that owns Java Edition, on every server. Signing in needs your own app ID that
+Mojang approved ([how](package/MICROSOFT%20SIGN-IN.txt)); until then the game can't be played. There is no single
+player yet.
 
 ## You need
 
@@ -37,4 +40,5 @@ Don't replace the card's whole `wiiu` folder. Aroma is in there.
 Based on [Horizon](https://playhorizon.dev) by Ludovic Marie and contributors. Uses
 [rust-wiiu](https://github.com/rust-wiiu). [MIT license](LICENSE), [third-party notices](THIRD_PARTY_NOTICES.md).
 
-Not an official Minecraft product. Not approved by or associated with Mojang, Microsoft or Nintendo.
+Not an official Minecraft product. Not approved by or associated with Mojang, Microsoft or Nintendo. WiiCube is an
+independent fan project; its contributors, not Mojang or Microsoft, are responsible for it.

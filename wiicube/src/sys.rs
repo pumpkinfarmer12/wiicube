@@ -272,7 +272,6 @@ impl Server {
 #[derive(Clone, Debug)]
 pub struct Config {
     pub servers: Vec<Server>,
-    pub name: String,
     /// Who the game is to Microsoft, if not what it was built with; only the file says it.
     pub microsoft_app: String,
     pub view_distance: i8,
@@ -362,7 +361,6 @@ impl Config {
         };
         Config {
             servers: text.lines().filter_map(setting).filter(|(k, v)| *k == "server" && !v.is_empty()).map(|(_, v)| server(v)).collect(),
-            name: player_name(&get("name").unwrap_or_default()),
             microsoft_app: get("microsoft_app").unwrap_or_default(),
             view_distance: number("view_distance", 8.0, 2.0, 12.0) as i8,
             fov: number("fov", 70.0, 30.0, 110.0),
@@ -410,7 +408,6 @@ impl Config {
         let servers: Vec<String> = self.servers.iter().map(|s| format!("{} @ {}", s.name, s.address)).collect();
         let mut values = vec![
             ("server", if servers.is_empty() { String::new() } else { servers.join("\nserver = ") }),
-            ("name", self.name.clone()),
             ("view_distance", self.view_distance.to_string()),
             ("fov", format!("{:.0}", self.fov)),
             ("sensitivity", format!("{:.1}", self.sensitivity)),
@@ -456,12 +453,6 @@ impl Config {
             crate::say!("couldn't save the settings: {e}");
         }
     }
-}
-
-/// A name the protocol takes: up to 16 letters, digits and underscores.
-pub fn player_name(text: &str) -> String {
-    let name: String = text.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').take(16).collect();
-    if name.is_empty() { "WiiU".into() } else { name }
 }
 
 /// How long each part of a frame's work takes, for the log.

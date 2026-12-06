@@ -1,8 +1,10 @@
 WiiCube: how to try it
 
-You need a Wii U with Aroma (https://aroma.foryour.cafe) and a Minecraft Java 26.3 server that the
-console can reach. Servers that check Microsoft accounts (online-mode=true, as most are) need a sign-in
-first, and that a little paperwork, once: see MICROSOFT SIGN-IN.txt.
+NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.
+
+You need a Wii U with Aroma (https://aroma.foryour.cafe), a Microsoft account that owns Minecraft: Java
+Edition, and a Java 26.3 server that the console can reach. The game plays only with that account signed
+in, on every server. Signing in takes a little paperwork, once: see MICROSOFT SIGN-IN.txt.
 
 1. Copy two folders onto the SD card (about 420 MB, most of it sounds):
      wiiu/apps/wiicube   into the card's   wiiu/apps
@@ -19,10 +21,7 @@ Had it when it was called Horizon? WiiCube moves your settings and packs from wi
 itself the first time it starts. Then delete wiiu/apps/horizon (the old app),
 and wiiu/horizon if it is still there.
 
-Servers behind Velocity or another proxy work, also switching between them, in online mode too once you
-are signed in. Without a sign-in the proxy must let the player in as it is (online-mode=false, or a
-plugin that lets some names in offline). Anybody who knows an address like that can join under any name:
-use a whitelist, or a login plugin.
+Servers behind Velocity or another proxy work, also switching between them, in online mode too.
 
 Controls (GamePad); all but + can be changed under Options, Controls, Key Binds
   Left stick        walk, steer     Right stick        look

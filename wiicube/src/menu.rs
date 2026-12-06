@@ -9,7 +9,7 @@ use horizon_core::nbt::{JavaString, Tag};
 
 use crate::account::{self, Step};
 use crate::controls::{self, ACTIONS, Binds, Controls};
-use crate::sys::{Config, GamePad, SOUNDS, Server, player_name};
+use crate::sys::{Config, GamePad, SOUNDS, Server};
 use crate::text::{Words, rich};
 use crate::ui::{Canvas, HEIGHT, WHITE, WIDTH};
 
@@ -68,7 +68,6 @@ pub enum Wish {
 pub enum Typing {
     Chat,
     Search,
-    PlayerName,
     ServerName,
     ServerAddress,
     /// The anvil's item.
@@ -105,7 +104,6 @@ enum Id {
     Account,
     SignIn,
     SignOut,
-    Name,
     Video,
     Controls,
     Sounds,
@@ -285,7 +283,7 @@ fn draw_account(c: &mut Canvas) {
                 c.centred("Not signed in", 56.0, WHITE);
                 let text = match account::possible() {
                     true => "To play, sign in with the Microsoft account that owns Minecraft: Java Edition. You can then join any server, also those that check accounts (online mode).",
-                    false => "This game has no Microsoft app ID yet, so nobody can sign in: MICROSOFT SIGN-IN.txt says how to get one. Until then you can join servers that don't check accounts, under the offline name.",
+                    false => "This WiiCube has no Microsoft app ID yet, so nobody can sign in or play. MICROSOFT SIGN-IN.txt says how to get one.",
                 };
                 lines(c, text, 74.0, GREY);
             }
@@ -341,7 +339,7 @@ impl Front {
 
     /// Joins a server, or goes where one signs in if that comes first.
     fn join(&mut self, config: &Config, i: usize) -> Option<Wish> {
-        if account::player(&config.name).is_err() {
+        if account::player().is_err() {
             self.open(Page::Account);
             return None;
         }
@@ -351,7 +349,6 @@ impl Front {
     /// Takes what was typed.
     pub fn typed(&mut self, what: Typing, text: String, config: &mut Config) {
         match what {
-            Typing::PlayerName => config.name = player_name(&text),
             Typing::ServerName => self.draft.name = text.trim().into(),
             Typing::ServerAddress => self.draft.address = text.trim().into(),
             _ => {}
@@ -420,7 +417,7 @@ impl Front {
                 let (x, y) = two(0, 44.0);
                 add(Id::Fov, x, y, 150.0, format!("FOV: {fov}"), Look::Slider((config.fov - 30.0) / 80.0));
                 let (x, y) = two(1, 44.0);
-                add(Id::Account, x, y, 150.0, format!("Account: {}", account::player(&config.name).map_or("Not signed in".into(), |p| p.0)), Look::Button);
+                add(Id::Account, x, y, 150.0, format!("Account: {}", account::player().map_or("Not signed in".into(), |p| p.0)), Look::Button);
                 let list = [(Id::Sounds, "Music & Sounds..."), (Id::Video, "Video Settings..."), (Id::Controls, "Controls..."), (Id::Chat, "Chat Settings..."), (Id::Access, "Accessibility Settings..."), (Id::Attribution, "Credits & Attribution...")];
                 for (i, (id, label)) in list.into_iter().enumerate() {
                     let (x, y) = two(i, 80.0);
@@ -448,9 +445,6 @@ impl Front {
                     (Step::None | Step::Failed(_), _) => {
                         let again = matches!(account::step(), Step::Failed(_));
                         add(Id::SignIn, mid - 100.0, 132.0, 200.0, if again { "Try Again" } else { "Sign in with Microsoft" }.into(), Look::Button);
-                        if !account::possible() {
-                            add(Id::Name, mid - 100.0, 156.0, 200.0, format!("Offline Name: {}", config.name), Look::Button);
-                        }
                         add(Id::Done, mid - 100.0, y, 200.0, "Done".into(), Look::Button);
                     }
                     _ => add(Id::Done, mid - 100.0, y, 200.0, "Cancel".into(), Look::Button),
@@ -769,7 +763,6 @@ impl Front {
             Id::Refresh => self.asked = None,
             Id::EditName => return Some(Wish::Type("Server Name", self.draft.name.clone(), 40, Typing::ServerName)),
             Id::EditAddress => return Some(Wish::Type("Server Address", self.draft.address.clone(), 100, Typing::ServerAddress)),
-            Id::Name => return Some(Wish::Type("Your name", config.name.clone(), 16, Typing::PlayerName)),
             Id::Bobbing => config.view_bobbing ^= true,
             Id::Clouds => config.clouds ^= true,
             Id::Fps => config.show_fps ^= true,

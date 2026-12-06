@@ -1,11 +1,9 @@
-Signing in with Microsoft, to play on online-mode servers
+Signing in with Microsoft
 
-The game can do it, but Microsoft and Mojang want to know which app is asking. You register it once,
-in your own name, and Mojang has to approve it. It costs nothing. Nobody else can do this for you, and
-using another launcher's ID isn't allowed.
-
-Until it is approved, leave microsoft_app in config.txt empty. The game then plays as before, under the
-offline name, on servers that don't check accounts.
+WiiCube plays only with a Microsoft account that owns Minecraft: Java Edition, on every server. Microsoft
+and Mojang want to know which app is asking: you register it once, in your own name, and Mojang has to
+approve it. It costs nothing. Nobody else can do this for you, and using another launcher's ID isn't
+allowed. Until it is approved, the game can't be played.
 
 
 1. Register the app
@@ -45,8 +43,8 @@ offline name, on servers that don't check accounts.
                             - The game's files come from the player's own copy and aren't shared.
 
    Read the rules the form links to first. They say an app must check that the player owns the game and
-   signs in before playing, also on servers that don't check. With an app ID set, this game does. Without
-   one it still plays under an offline name; if you give the app to others, give them one with the ID.
+   signs in before playing, also on servers that don't check. WiiCube does: it lets nobody play who
+   isn't signed in, and asks again at every start whether the account still owns the game.
 
 
 3. Give the game the ID
@@ -64,9 +62,7 @@ offline name, on servers that don't check accounts.
 
 Good to know
 
-- You then play under your real name, with your skin. For a server in offline mode that is another player
-  than the one you were before: inventory, position, permissions and whitelist go by name there. For an
-  online-mode server you are the same player as on your computer.
+- You play under your real name, with your skin, the same player as on your computer.
 - The sign-in is in wiiu/wiicube/account.dat. It is locked to your console, but don't share it.
   Options, Account, Sign Out deletes it. To end it from elsewhere, open https://microsoft.com/consent and
   take the app's access away.
