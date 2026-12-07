@@ -42,8 +42,13 @@ go along with it. Whoever gets it runs the installer: it makes the packs from th
 the launcher) and writes the card, keeping saves, sign-in and `config.txt`. The Mac app is signed only ad hoc, so
 the first start is right-click, Open.
 
-The installer is in `installer/`. Without a window: `wiicube-installer --card PATH [--minecraft PATH]`, or
-`--list` to see what it finds. On Windows, build it there with `cargo build --release` in `installer/`, with
+Over Wi-Fi it writes to the card in the console through Aroma's FTPiiU plugin (port 21, the card at
+`/fs/vol/external01`), and looks for the console on the local network by itself. On opening it asks GitHub
+whether a newer release is out, and only says so; offline it says nothing.
+
+The installer is in `installer/`. Without a window: `wiicube-installer --card PATH` or `--wiiu ADDRESS`, with
+`--minecraft PATH` if needed, or `--list` to see what it finds. For testing: `WIICUBE_FTP_PORT` (another port),
+`WIICUBE_THEME=light|dark`, `WIICUBE_DEST=wifi`. On Windows, build it there with `cargo build --release` in `installer/`, with
 `WIICUBE_WUHB` set to the `wiicube.wuhb` from `release/` (nobody has tried that yet).
 
 ## How it works

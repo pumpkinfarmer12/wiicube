@@ -4560,6 +4560,7 @@ dependencies = [
  "eframe",
  "horizon-prepare",
  "libc",
+ "png",
  "rfd",
  "serde_json",
  "sha1",

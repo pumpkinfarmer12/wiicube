@@ -1,4 +1,5 @@
-//! The work: make the packs from the player's own Minecraft, then put WiiCube on the SD card.
+//! The work: make the packs from the player's own Minecraft, then put WiiCube on the SD card, in
+//! the computer or (over Wi-Fi) in the Wii U.
 //!
 //! Horizon's prepare step runs in a folder of its own in the computer's cache folder: it gets
 //! research-lock.json and the exporters' sources (both in this program), Mojang's server.jar
@@ -13,7 +14,9 @@ use std::path::{Path, PathBuf};
 
 use sha1::{Digest, Sha1};
 
-mod embedded {
+use crate::ftp::{self, Ftp};
+
+pub mod embedded {
     include!(concat!(env!("OUT_DIR"), "/embedded.rs"));
 }
 
@@ -58,13 +61,26 @@ fn work_folder() -> PathBuf {
     base.join("WiiCube")
 }
 
+/// Where WiiCube goes.
+#[derive(Clone)]
+pub enum Target {
+    /// An SD card (or any folder standing in for one).
+    Card(PathBuf),
+    /// The card in a Wii U, over Wi-Fi through Aroma's FTPiiU plugin: its address.
+    WiiU(String),
+}
+
 /// All of it. `minecraft` is the folder the player chose, if they did.
-pub fn install(minecraft: Option<&Path>, card: &Path, report: &dyn Report) -> Result<(), String> {
-    room(card)?;
+pub fn install(minecraft: Option<&Path>, target: &Target, report: &dyn Report) -> Result<(), String> {
+    // What can fail at once does, before the long part.
+    match target {
+        Target::Card(card) => room(card)?,
+        Target::WiiU(address) => reach(address)?.quit(),
+    }
     let root = work_folder();
     report.log(&format!("working in {}", root.display()));
     // Over a gigabyte when done, and made again next time anyway: gone either way.
-    let result = work(&root, minecraft, card, report);
+    let result = work(&root, minecraft, target, report);
     report.stage("Cleaning up");
     if let Err(e) = fs::remove_dir_all(&root) {
         report.log(&format!("couldn't delete {}: {e}", root.display()));
@@ -76,7 +92,7 @@ pub fn install(minecraft: Option<&Path>, card: &Path, report: &dyn Report) -> Re
 
 /// About what WiiCube takes on the card: the sounds (375 MB), the blocks (75 MB), the world data
 /// (46 MB) and the app (10 MB), with some to spare.
-const ON_CARD: u64 = 560 << 20;
+pub const ON_CARD: u64 = 560 << 20;
 
 /// Whether the card has room, counting what an older WiiCube there takes (it is replaced).
 fn room(card: &Path) -> Result<(), String> {
@@ -99,7 +115,7 @@ fn size(path: &Path) -> u64 {
 }
 
 #[cfg(unix)]
-fn free_space(path: &Path) -> Option<u64> {
+pub fn free_space(path: &Path) -> Option<u64> {
     use std::os::unix::ffi::OsStrExt;
     let c = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
     let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
@@ -108,11 +124,20 @@ fn free_space(path: &Path) -> Option<u64> {
 
 /// (Not looked at on Windows: writing says so if it is full.)
 #[cfg(not(unix))]
-fn free_space(_: &Path) -> Option<u64> {
+pub fn free_space(_: &Path) -> Option<u64> {
     None
 }
 
-fn work(root: &Path, minecraft: Option<&Path>, card: &Path, report: &dyn Report) -> Result<(), String> {
+/// The Wii U at `address`, signed in, with its SD card where FTPiiU puts it.
+fn reach(address: &str) -> Result<Ftp, String> {
+    let mut ftp = Ftp::connect(address).map_err(|e| format!("couldn't reach the Wii U at {address}: {e}. Is it on, with FTPiiU in Aroma?"))?;
+    if !ftp.is_wiiu() {
+        return Err(format!("{address} answered, but it isn't a Wii U with FTPiiU"));
+    }
+    Ok(ftp)
+}
+
+fn work(root: &Path, minecraft: Option<&Path>, target: &Target, report: &dyn Report) -> Result<(), String> {
     let root = root.to_path_buf();
     unpack(&root).map_err(|e| format!("couldn't write to {}: {e}", root.display()))?;
 
@@ -131,14 +156,14 @@ fn work(root: &Path, minecraft: Option<&Path>, card: &Path, report: &dyn Report)
         output: None,
     };
     let log = |line: &str| report.log(line);
-    let resources = horizon_prepare::prepare_with_progress(&options, &log, &|f| report.progress(0.05 + f * 0.7))?;
+    let resources = horizon_prepare::prepare_with_progress(&options, &log, &|f| report.progress(0.05 + f * 0.45))?;
     report.stage("Copying the sounds");
     horizon_prepare::add_assets("sounds", &root, Some(&resources), options.minecraft_dir.as_deref(), &options.inputs, &log)?;
     let lacking = horizon_prepare::check(&root, &resources)?;
     if !lacking.is_empty() {
         return Err(format!("the game files aren't complete: {}", lacking.join("; ")));
     }
-    report.progress(0.8);
+    report.progress(0.52);
 
     report.stage("Making WiiCube's packs");
     let packs = root.join("packs");
@@ -147,11 +172,82 @@ fn work(root: &Path, minecraft: Option<&Path>, card: &Path, report: &dyn Report)
         let why = panic.downcast_ref::<String>().cloned().or_else(|| panic.downcast_ref::<&str>().map(|s| s.to_string()));
         return Err(format!("making the packs failed: {}", why.unwrap_or_default()));
     }
-    report.progress(0.9);
+    report.progress(0.6);
 
-    report.stage("Writing to the SD card");
-    write_card(card, &packs).map_err(|e| format!("couldn't write to the SD card: {e}"))?;
+    match target {
+        Target::Card(card) => {
+            report.stage("Writing to the SD card");
+            write_card(card, &packs).map_err(|e| format!("couldn't write to the SD card: {e}"))?;
+        }
+        Target::WiiU(address) => {
+            report.stage("Sending to your Wii U");
+            let mut ftp = reach(address)?;
+            send(&mut ftp, &packs, report).map_err(|e| format!("sending to the Wii U stopped: {e}"))?;
+            ftp.quit();
+        }
+    }
     report.progress(0.99);
+    Ok(())
+}
+
+/// `write_card`, over FTP: the same files, the same things left alone.
+fn send(ftp: &mut Ftp, packs: &Path, report: &dyn Report) -> std::io::Result<()> {
+    let sd = ftp::SD;
+    for dir in ["wiiu", "wiiu/apps", "wiiu/apps/wiicube", "wiiu/wiicube"] {
+        ftp.mkdir(&format!("{sd}/{dir}"))?;
+    }
+    // What goes, and where.
+    let mut files: Vec<(String, Option<PathBuf>, u64)> = vec![("wiiu/apps/wiicube/wiicube.wuhb".into(), None, embedded::WUHB.len() as u64)];
+    for name in ["blocks.pack", "sounds.pack"] {
+        let path = packs.join(name);
+        files.push((format!("wiiu/wiicube/{name}"), Some(path.clone()), fs::metadata(&path)?.len()));
+    }
+    let mut dirs = Vec::new();
+    world_files(&packs.join("world"), "wiiu/wiicube/world", &mut dirs, &mut files)?;
+    let total: u64 = files.iter().map(|f| f.2).sum();
+
+    // world/ is all ours: made again each time.
+    ftp.remove_tree(&format!("{sd}/wiiu/wiicube/world"))?;
+    for dir in &dirs {
+        ftp.mkdir(&format!("{sd}/{dir}"))?;
+    }
+    let mut done = 0u64;
+    let mut told = 0u64;
+    for (to, from, _) in &files {
+        let mut sent = |n: usize| {
+            done += n as u64;
+            if done - told >= 4 << 20 || done == total {
+                told = done;
+                report.stage(&format!("Sending to your Wii U: {} of {} MB", done >> 20, total >> 20));
+                report.progress(0.6 + 0.39 * done as f32 / total as f32);
+            }
+        };
+        match from {
+            Some(path) => ftp.put(&format!("{sd}/{to}"), fs::File::open(path)?, &mut sent)?,
+            None => ftp.put(&format!("{sd}/{to}"), embedded::WUHB, &mut sent)?,
+        }
+    }
+    let config = format!("{sd}/wiiu/wiicube/config.txt");
+    if !ftp.exists(&config)? {
+        ftp.put(&config, embedded::CONFIG, &mut |_| {})?;
+    }
+    Ok(())
+}
+
+/// The world folder's files, as (where on the card, where here, size), and its folders.
+fn world_files(dir: &Path, on_card: &str, dirs: &mut Vec<String>, files: &mut Vec<(String, Option<PathBuf>, u64)>) -> std::io::Result<()> {
+    dirs.push(on_card.to_string());
+    let mut entries: Vec<_> = fs::read_dir(dir)?.flatten().collect();
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        let path = entry.path();
+        let to = format!("{on_card}/{}", entry.file_name().to_string_lossy());
+        if path.is_dir() {
+            world_files(&path, &to, dirs, files)?;
+        } else {
+            files.push((to, Some(path.clone()), entry.metadata()?.len()));
+        }
+    }
     Ok(())
 }
 

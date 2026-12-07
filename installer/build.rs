@@ -13,6 +13,9 @@ fn main() {
     if !wuhb.is_file() {
         panic!("no {}: run `./dev.sh package bare` first (or set WIICUBE_WUHB)", wuhb.display());
     }
+    if !repo.join("package/icon.png").is_file() {
+        panic!("no package/icon.png: run `python3 package/art.py package` (dev.sh package does)");
+    }
     let horizon = repo.join("vendor/horizon");
     let mut files = vec![("research-lock.json".to_string(), horizon.join("research-lock.json"))];
     walk(&horizon, &horizon.join("mods"), &mut files);
@@ -21,6 +24,7 @@ fn main() {
     let mut out = String::new();
     out.push_str(&format!("pub static WUHB: &[u8] = include_bytes!({:?});\n", wuhb));
     out.push_str(&format!("pub static CONFIG: &[u8] = include_bytes!({:?});\n", repo.join("wiicube/src/config.txt")));
+    out.push_str(&format!("pub static ICON: &[u8] = include_bytes!({:?});\n", repo.join("package/icon.png")));
     out.push_str("pub static HORIZON: &[(&str, &[u8])] = &[\n");
     for (name, path) in &files {
         out.push_str(&format!("    ({name:?}, include_bytes!({path:?})),\n"));

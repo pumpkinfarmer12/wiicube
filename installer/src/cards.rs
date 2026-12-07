@@ -11,6 +11,8 @@ pub struct Card {
     pub aroma: bool,
     /// WiiCube is on it already.
     pub wiicube: bool,
+    /// Bytes free, where the system says.
+    pub free: Option<u64>,
 }
 
 impl Card {
@@ -20,17 +22,33 @@ impl Card {
             name,
             aroma: path.join("wiiu/environments/aroma").is_dir(),
             wiicube: path.join("wiiu/apps/wiicube").is_dir(),
+            free: crate::install::free_space(&path),
             path,
         }
     }
 
+    /// "WIIUSD — Aroma, 28.1 GB free"
     pub fn label(&self) -> String {
-        let what = match (self.aroma, self.wiicube) {
-            (_, true) => "WiiCube on it",
-            (true, false) => "Aroma on it",
-            (false, false) => "no Aroma",
+        let what = if self.wiicube {
+            "WiiCube"
+        } else if self.aroma {
+            "Aroma"
+        } else {
+            "no Aroma"
         };
-        format!("{}  ({what})", self.name)
+        match self.free {
+            Some(free) => format!("{} — {what}, {} free", self.name, bytes(free)),
+            None => format!("{} — {what}", self.name),
+        }
+    }
+}
+
+/// 28.1 GB, 512 MB.
+pub fn bytes(n: u64) -> String {
+    if n >= 1 << 30 {
+        format!("{:.1} GB", n as f64 / (1u64 << 30) as f64)
+    } else {
+        format!("{} MB", n >> 20)
     }
 }
 
