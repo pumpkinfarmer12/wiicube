@@ -45,6 +45,8 @@ pub enum Page {
 /// What is to be done.
 pub enum Wish {
     Join(Server),
+    /// Single player.
+    Play,
     Resume,
     Leave,
     Respawn,
@@ -183,6 +185,8 @@ pub struct Front {
     dragged: Option<Id>,
     /// What the server's button in the game menu says, if there is one.
     pub custom: Option<String>,
+    /// Playing single player.
+    pub alone: bool,
 }
 
 /// Asks a server for its message of the day, players and how long it takes to answer.
@@ -309,6 +313,7 @@ impl Front {
             row: 0,
             custom: None,
             dragged: None,
+            alone: false,
         }
     }
 
@@ -480,7 +485,9 @@ impl Front {
                     y += 24.0;
                 }
                 add(Id::Options, mid - 102.0, y, 204.0, "Options...".into(), Look::Button);
-                add(Id::Leave, mid - 102.0, y + 24.0, 204.0, "Disconnect".into(), Look::Button);
+                // PauseScreen: the world is saved when single player is left.
+                let leave = if self.alone { "Save and Quit to Title" } else { "Disconnect" };
+                add(Id::Leave, mid - 102.0, y + 24.0, 204.0, leave.into(), Look::Button);
             }
             Page::Reconfiguring => add(Id::Leave, mid - 100.0, HEIGHT / 2.0 + 24.0, 200.0, "Disconnect".into(), Look::Button),
             Page::Connecting => add(Id::Leave, mid - 100.0, HEIGHT / 2.0 + 24.0, 200.0, "Cancel".into(), Look::Button),
@@ -496,7 +503,6 @@ impl Front {
             w.on = match (w.id, &self.page) {
                 (Id::Join, Page::Edit(_)) => !self.draft.address.is_empty(),
                 (Id::Join | Id::Edit | Id::Delete, _) => chosen,
-                (Id::Singleplayer, _) => false,
                 // Another name is another player.
                 (Id::Account, _) => !self.under.contains(&Page::Pause),
                 (Id::SignIn, _) => account::possible(),
@@ -692,6 +698,9 @@ impl Front {
         let w = widgets.get(self.focus).filter(|w| press && w.on)?;
         match w.id {
             Id::Multiplayer => self.open(Page::Servers),
+            // As joining a server: signed in first.
+            Id::Singleplayer if account::player().is_err() => self.open(Page::Account),
+            Id::Singleplayer => return Some(Wish::Play),
             Id::Options => self.open(Page::Options),
             Id::Quit => return Some(Wish::Quit),
             Id::Account => self.open(Page::Account),

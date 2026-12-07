@@ -30,6 +30,10 @@ the game from there).
 The interpreter runs all three cores as one: when it is slow, as with the window hidden, the world may not appear.
 For `dev.sh log` turn on all categories in Cemu's logging settings.
 
+Single player (`wiicube/src/server.rs`) reads `packs/world/`. The recompiler can't read its generator data, so test it
+with the interpreter, which takes about two minutes to load and is slow to make chunks: a `view_distance` of 2 on
+Cemu's card helps.
+
 ## Demo builds
 
 `./dev.sh build demo` makes a build that can be driven from the computer. It joins the first server in `config.txt` by

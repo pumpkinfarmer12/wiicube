@@ -3,19 +3,21 @@ WiiCube: how to try it
 NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.
 
 You need a Wii U with Aroma (https://aroma.foryour.cafe), a Microsoft account that owns Minecraft: Java
-Edition, and a Java 26.3 server that the console can reach. The game plays only with that account signed
-in, on every server. Signing in takes a little paperwork, once: see MICROSOFT SIGN-IN.txt.
+Edition, and for multiplayer a Java 26.3 server that the console can reach. The game plays only
+with that account signed in, alone or on any server. Signing in takes a little paperwork, once: see MICROSOFT SIGN-IN.txt.
 
-1. Copy two folders onto the SD card (about 420 MB, most of it sounds):
+1. Copy two folders onto the SD card (about 470 MB, most of it sounds):
      wiiu/apps/wiicube   into the card's   wiiu/apps
      wiiu/wiicube        into the card's   wiiu
    DON'T replace the card's whole "wiiu" folder: Aroma is in it, and a Mac's "Replace" deletes it.
 2. Put the card in the console and start WiiCube from the Wii U Menu.
-3. Choose Multiplayer, Add Server, type its address, then join it from the list.
+3. Choose Multiplayer, Add Server, type its address, then join it from the list. Or choose
+   Singleplayer: one creative world, kept in wiiu/wiicube/saves/world. The first start of it
+   takes a while.
 
-A newer version: replace wiiu/apps/wiicube/wiicube.wuhb AND blocks.pack in wiiu/wiicube (they belong
-together), and sounds.pack if it changed. Keep the card's own config.txt: your servers and settings
-are in it.
+A newer version: replace wiiu/apps/wiicube/wiicube.wuhb AND blocks.pack and the world folder in
+wiiu/wiicube (they belong together), and sounds.pack if it changed. Keep saves (your worlds) and
+the card's own config.txt (your servers and settings).
 
 Had it when it was called Horizon? WiiCube moves your settings and packs from wiiu/horizon by
 itself the first time it starts. Then delete wiiu/apps/horizon (the old app),
@@ -50,8 +52,8 @@ If the console hangs, hold POWER for four seconds. WiiCube only writes to wiiu/w
 If it runs slowly, turn the render distance down under Options, Video Settings, and join again.
 The frame rate can be shown from the same place.
 
-blocks.pack and sounds.pack in wiiu/wiicube are made from your own copy of Minecraft. Don't share them,
-nor account.dat, which is your sign-in.
+blocks.pack, sounds.pack and the world folder in wiiu/wiicube are made from your own copy of
+Minecraft. Don't share them, nor account.dat, which is your sign-in.
 Without sounds.pack the game works, silently. Without blocks.pack it doesn't start: if you got WiiCube without
 the packs, get the project's source code and make them from your own game with: ./dev.sh packs
 

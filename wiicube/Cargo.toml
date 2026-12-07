@@ -21,6 +21,8 @@ glam = "0.33"
 horizon-cafe = { path = "../vendor/horizon/crates/horizon-cafe" }
 # NBT, for the dimension types in the server's registry data.
 horizon-core = { path = "../vendor/horizon/crates/horizon-core" }
+# Single player's world: generation, block rules, region files.
+horizon-world = { path = "../vendor/horizon/crates/horizon-world" }
 # Server status answers.
 serde_json = "1"
 # Ogg Vorbis sounds.

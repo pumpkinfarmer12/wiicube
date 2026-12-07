@@ -1377,6 +1377,15 @@ impl Behaviours {
         &self.fluid_definitions
     }
 
+    /// WiiCube: the resolved tables as bytes, for a console to read with [`Self::from_snapshot`].
+    pub fn snapshot(&self) -> io::Result<Vec<u8>> {
+        data::snapshot_bytes(self)
+    }
+    /// WiiCube: tables [`Self::snapshot`] made, for the same registry.
+    pub fn from_snapshot(registry: &BlockRegistry, bytes: &[u8]) -> io::Result<Self> {
+        data::from_snapshot_bytes(registry, bytes)
+    }
+
     /// Load from a prepared client resource directory (`.local/horizon-client/<version>`).
     pub fn load(registry: &BlockRegistry, resources_dir: &Path) -> io::Result<Self> {
         data::load(registry, resources_dir)

@@ -55,9 +55,55 @@ enum Stage {
     Playing,
 }
 
+/// Where packets go: a server over the network, or single player's own (`server.rs`), which gets
+/// the same bytes through memory.
+pub enum Wire {
+    Net(ConnWriter),
+    Local(Sender<Vec<u8>>),
+}
+
+impl Wire {
+    fn send(&mut self, body: &[u8]) -> Result<(), String> {
+        match self {
+            Wire::Net(w) => w.send(body).map_err(err),
+            Wire::Local(to) => to.send(body.to_vec()).map_err(|_| "closed".to_string()),
+        }
+    }
+
+    fn shutdown(&self) {
+        match self {
+            Wire::Net(w) => w.shutdown(),
+            // Nothing: the built-in server saves the world and stops.
+            Wire::Local(to) => {
+                let _ = to.send(Vec::new());
+            }
+        }
+    }
+}
+
+/// Where packets come from.
+enum Tap {
+    Net(ConnReader),
+    Local(crate::queue::Receiver<Vec<u8>>),
+}
+
+impl Tap {
+    fn recv(&mut self) -> Result<(i32, Vec<u8>), String> {
+        match self {
+            Tap::Net(r) => r.recv().map_err(err),
+            Tap::Local(from) => {
+                let body = from.recv().map_err(|_| "closed".to_string())?;
+                let mut r = horizon_protocol::buf::Reader::new(&body);
+                let id = r.varint().map_err(err)?;
+                Ok((id, r.rest().to_vec()))
+            }
+        }
+    }
+}
+
 /// The sending half of the connection.
 pub struct Line {
-    writer: ConnWriter,
+    writer: Wire,
     stage: Stage,
 }
 
@@ -186,7 +232,7 @@ fn err(e: impl std::fmt::Display) -> String {
 
 /// The connection once logged in: this thread reads, the render loop writes too.
 struct Split {
-    reader: ConnReader,
+    reader: Tap,
     writer: Outbox,
     at_work: Option<sys::Work>,
 }
@@ -195,7 +241,7 @@ impl Split {
     fn recv(&mut self) -> Result<(i32, Vec<u8>), String> {
         // Nothing is done with it while the system has the console.
         self.at_work = None;
-        let got = self.reader.recv().map_err(err);
+        let got = self.reader.recv();
         self.at_work = Some(sys::work());
         HEARD.store(sys::seconds(), Ordering::Relaxed);
         got
@@ -524,11 +570,17 @@ fn reason(tag: &Tag) -> String {
     if crate::ui::bare(&text).trim().is_empty() { "Disconnected".into() } else { text }
 }
 
+/// Where to play.
+pub enum Target {
+    Server(String, u16),
+    /// Single player: a world's folder, and the blocks' (emission, dampening) for its light.
+    World(String, Arc<Vec<(u8, u8)>>),
+}
+
 /// Plays until the connection ends; the reason goes to `status`.
 #[allow(clippy::too_many_arguments)]
 pub fn run(
-    host: String,
-    port: u16,
+    target: Target,
     view_distance: i8,
     known: Arc<Known>,
     entities: Entities,
@@ -537,18 +589,31 @@ pub fn run(
 ) {
     sys::place(sys::Core::Workers, 17);
     let mut session = Session::default();
-    let (mut host, mut port) = (host, port);
+    let (mut host, mut port, world) = match target {
+        Target::Server(host, port) => (host, port, None),
+        Target::World(folder, light) => (String::new(), 0, Some((folder, light))),
+    };
     let mut hops = 0;
     let result = loop {
-        let _ = status.send(FromNet::Status(if crate::DEMO { format!("connecting to {host}:{port}") } else { "connecting".into() }));
         let result = (|| {
-            let mut c = Connection::connect(&host, port, Duration::from_secs(10)).map_err(|e| {
-                let _ = status.send(FromNet::Status(format!("no connection: {e}")));
-                "Can't connect to the server".to_string()
-            })?;
-            let me = login(&mut c, &host, port, &session, hops > 0)?;
-            let _ = status.send(FromNet::Status(if crate::DEMO { format!("logged in as {}", me.0) } else { "logged in".into() }));
-            let (reader, writer) = c.split();
+            let (me, reader, writer) = match &world {
+                Some((folder, light)) => {
+                    let me = account::player()?;
+                    let (to, from) = crate::server::start(folder.clone(), me.clone(), view_distance, light.clone());
+                    (me, Tap::Local(from), Wire::Local(to))
+                }
+                None => {
+                    let _ = status.send(FromNet::Status(if crate::DEMO { format!("connecting to {host}:{port}") } else { "connecting".into() }));
+                    let mut c = Connection::connect(&host, port, Duration::from_secs(10)).map_err(|e| {
+                        let _ = status.send(FromNet::Status(format!("no connection: {e}")));
+                        "Can't connect to the server".to_string()
+                    })?;
+                    let me = login(&mut c, &host, port, &session, hops > 0)?;
+                    let _ = status.send(FromNet::Status(if crate::DEMO { format!("logged in as {}", me.0) } else { "logged in".into() }));
+                    let (reader, writer) = c.split();
+                    (me, Tap::Net(reader), Wire::Net(writer))
+                }
+            };
             let mut link = Split { reader, writer: Arc::new(Mutex::new(Line { writer, stage: Stage::Configuring })), at_work: None };
             HEARD.store(sys::seconds(), Ordering::Relaxed);
             if status.send(FromNet::Linked(link.writer.clone())).is_err() {

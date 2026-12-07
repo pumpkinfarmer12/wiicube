@@ -168,6 +168,16 @@ impl GeneratorData {
         registry: &'static BlockRegistry,
         ov: &WorldgenOverrides,
     ) -> Result<Arc<Self>, GeneratorError> {
+        Self::load_given(dir, registry, ov, None)
+    }
+    /// WiiCube: `load_with`, with the block behaviours given (`Some`: made from a snapshot, or none at
+    /// all) instead of read from `block-behaviours.json` next to `dir`.
+    pub fn load_given(
+        dir: &Path,
+        registry: &'static BlockRegistry,
+        ov: &WorldgenOverrides,
+        given: Option<Option<Arc<crate::level::Behaviours>>>,
+    ) -> Result<Arc<Self>, GeneratorError> {
         let mut warnings = Vec::new();
         let flags: Vec<(bool, bool)> =
             serde_json::from_str(&fs::read_to_string(dir.join("block_flags.json"))?)?;
@@ -225,6 +235,9 @@ impl GeneratorData {
         let behaviours = loading({
             let root = dir.parent().map(Path::to_owned);
             move || {
+                if let Some(given) = given {
+                    return given;
+                }
                 root.filter(|root| root.join("block-behaviours.json").exists())
                     .and_then(|root| crate::level::Behaviours::load(registry, &root).ok())
                     .map(Arc::new)

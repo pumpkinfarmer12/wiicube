@@ -840,6 +840,21 @@ fn write_snapshot(
     result
 }
 
+/// WiiCube: the resolved tables as bytes (postcard, then lz4), made on a computer for a console
+/// that can't afford parsing `gameplay-facts.json`. No fingerprint: whoever ships it pairs it with
+/// the resources it was resolved from.
+pub(super) fn to_bytes(behaviours: &Behaviours) -> io::Result<Vec<u8>> {
+    let serialized = postcard::to_allocvec(&Snapshot::capture(behaviours)).map_err(|e| invalid(e.to_string()))?;
+    Ok(lz4_flex::compress_prepend_size(&serialized))
+}
+
+/// WiiCube: [`to_bytes`]'s tables again.
+pub(super) fn from_bytes(registry: &BlockRegistry, bytes: &[u8]) -> io::Result<Behaviours> {
+    let expanded = lz4_flex::decompress_size_prepended(bytes).map_err(|e| invalid(e.to_string()))?;
+    let snapshot: Snapshot = postcard::from_bytes(&expanded).map_err(|e| invalid(e.to_string()))?;
+    snapshot.restore(registry)
+}
+
 pub(super) fn load(registry: &BlockRegistry, root: &Path) -> Option<Behaviours> {
     load_from(DIR.get()?, registry, root)
 }

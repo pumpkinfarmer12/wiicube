@@ -1,12 +1,12 @@
 # WiiCube
 
-Play Minecraft: Java Edition 26.3 on your Wii U. Join Java servers on the TV or the GamePad.
+Play Minecraft: Java Edition 26.3 on your Wii U. Join Java servers on the TV or the GamePad, or play single player.
 
 NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.
 
 You play with a Microsoft account that owns Java Edition, on every server. Signing in needs your own app ID that
-Mojang approved ([how](package/MICROSOFT%20SIGN-IN.txt)); until then the game can't be played. There is no single
-player yet.
+Mojang approved ([how](package/MICROSOFT%20SIGN-IN.txt)); until then the game can't be played. Single player is
+new: one creative world for now.
 
 ## You need
 

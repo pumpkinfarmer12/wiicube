@@ -49,4 +49,7 @@ In every file that has some, `thread_local!` became `horizon_atomic::thread_loca
 - `crates/horizon-world/src/item_defaults.rs`
 - `crates/horizon-world/src/loot_fill_tests.rs`
 - `crates/horizon-world/src/native_load_context.rs`
+- `crates/horizon-world/src/level/data.rs`, `level/data/cache.rs`, `level/mod.rs`: `Behaviours::snapshot` and
+  `from_snapshot`, so single player can load block behaviours from a small file instead of a 55 MB JSON one
+- `crates/horizon-world/src/worldgen/generator/data.rs`: `GeneratorData::load_given`, which takes those behaviours
 - `crates/horizon-guest-stack/src/lib.rs`: one test is ignored, because it reads crates that are not here

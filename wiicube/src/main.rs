@@ -48,6 +48,7 @@ mod pictures;
 mod player;
 mod queue;
 mod screen;
+mod server;
 mod secure;
 mod skins;
 mod spectate;
@@ -416,9 +417,9 @@ fn main() {
     let entities: entities::Entities = Arc::new(Mutex::new(entities::Around { types: entity_types.clone(), items: uses.clone(), registries: Arc::new(registries), words: words.clone(), ..Default::default() }));
     let mut fixtures = fixtures::Fixtures::default();
     let fetched_skins = skins::start();
-    let light = blocks.physics.iter().map(|p| (p.emission, p.dampening)).collect();
+    let light: Arc<Vec<(u8, u8)>> = Arc::new(blocks.physics.iter().map(|p| (p.emission, p.dampening)).collect());
     let kinds = models.looks.iter().map(|l| l.kind as u8).collect();
-    let world = Arc::new(RwLock::new(world::World::new(kinds, light)));
+    let world = Arc::new(RwLock::new(world::World::new(kinds, light.to_vec())));
     particles.few = config.particles;
     tooltip::paintings(&models.pictures);
     bundle::learn(&uses);
@@ -439,13 +440,12 @@ fn main() {
     let (_, mut net) = queue::channel();
     let view_distance = Arc::new(std::sync::atomic::AtomicI32::new(i32::from(config.view_distance)));
     mesher::start(mesher_rx, mesher_tx, eye.clone(), world.clone(), models.clone(), view_distance.clone());
-    let join = |config: &sys::Config, server: &sys::Server| {
-        let (host, port) = server.split();
+    let join = |config: &sys::Config, target: net::Target| {
         let view = config.view_distance;
         view_distance.store(i32::from(view), std::sync::atomic::Ordering::Relaxed);
         let (known, entities, to_mesher) = (known.clone(), entities.clone(), to_mesher.clone());
         let (net_tx, net) = queue::channel();
-        crate::sys::thread("net").spawn(move || net::run(host, port, view, known, entities, net_tx, to_mesher)).unwrap();
+        crate::sys::thread("net").spawn(move || net::run(target, view, known, entities, net_tx, to_mesher)).unwrap();
         net
     };
     let mut front = menu::Front::new();
@@ -456,7 +456,8 @@ fn main() {
     let (mut sent_view, mut view_wished) = (32i32, None::<Instant>);
     if DEMO && let Some(s) = config.servers.first() {
         front.show(Page::Connecting);
-        net = join(&config, s);
+        let (host, port) = s.split();
+        net = join(&config, net::Target::Server(host, port));
     }
 
     // A chunk's sections' meshes, and the sections to draw, nearest first.
@@ -878,9 +879,17 @@ fn main() {
             match wish {
                 None => {}
                 Some(Wish::Join(server)) => {
+                    front.alone = false;
                     front.show(Page::Connecting);
                     left = false;
-                    net = join(&config, &server);
+                    let (host, port) = server.split();
+                    net = join(&config, net::Target::Server(host, port));
+                }
+                Some(Wish::Play) => {
+                    front.alone = true;
+                    front.show(Page::Connecting);
+                    left = false;
+                    net = join(&config, net::Target::World("world".into(), light.clone()));
                 }
                 Some(Wish::Resume) => menu_open = false,
                 Some(Wish::Type(prompt, text, most, what)) => typing = Some((keyboard::Keyboard::new(prompt, &text, most), what)),

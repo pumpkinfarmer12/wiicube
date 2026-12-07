@@ -635,6 +635,16 @@ pub fn load_registry_with_flags(root: &Path) -> io::Result<(BlockRegistry, Vec<(
     Ok(loaded)
 }
 
+/// WiiCube: see `cache::to_bytes`.
+pub(super) fn snapshot_bytes(behaviours: &Behaviours) -> io::Result<Vec<u8>> {
+    cache::to_bytes(behaviours)
+}
+
+/// WiiCube: see `cache::from_bytes`.
+pub(super) fn from_snapshot_bytes(registry: &BlockRegistry, bytes: &[u8]) -> io::Result<Behaviours> {
+    cache::from_bytes(registry, bytes)
+}
+
 pub(super) fn load(registry: &BlockRegistry, root: &Path) -> io::Result<Behaviours> {
     cached(registry, root, || load_uncached(registry, root))
 }

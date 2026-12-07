@@ -2,7 +2,7 @@
 # The steps of build.sh one by one, and what helps with working on the app (docs/development.md).
 # Settings come from the environment or from .env (docs/configuration.md).
 #   dev.sh setup            fetch the tools for building into .tools/
-#   dev.sh packs            make blocks.pack and sounds.pack from your own Minecraft
+#   dev.sh packs            make blocks.pack, sounds.pack and world/ from your own Minecraft
 #   dev.sh build [demo]     build the app and its RPX
 #   dev.sh package          all of that, and an SD card's contents in sdcard/ (this is build.sh)
 #   dev.sh package bare     without the packs, in release/: the only kind to give to others
@@ -74,7 +74,7 @@ setup() {
     step "Installing cargo-wiiu"; cargo install -q cargo-wiiu --version "$CARGO_WIIU" --locked --force --root "$T" || exit 1; }
 }
 packs() { # unless there are some already, made by this version of the tool
-  if [ -f "$PACKS/sounds.pack" ] && [ -f "$PACKS/blocks.pack" ] \
+  if [ -f "$PACKS/sounds.pack" ] && [ -f "$PACKS/blocks.pack" ] && [ -f "$PACKS/world/behaviours.bin" ] \
     && [ -z "$(find "$W/wiicube-prepare/src" -newer "$PACKS/blocks.pack")" ]; then return; fi
   mkdir -p "$PACKS" && PACKS=$(cd "$PACKS" && pwd) || exit 1
   H="$W/vendor/horizon"
@@ -119,14 +119,15 @@ package)
   "$T/bin/cargo-wiiu" wiiu wuhb "$REL.rpx" "$SD/apps/wiicube/wiicube.wuhb" --name WiiCube --icon "$W/package/icon.png" \
     --tv-image "$W/package/tv.png" --drc-image "$W/package/gamepad.png" > /dev/null || exit 1
   cp "$W/wiicube/src/config.txt" "$SD/wiicube/" || exit 1
-  [ "$2" = bare ] || cp "$PACKS/blocks.pack" "$PACKS/sounds.pack" "$SD/wiicube/" || exit 1
+  [ "$2" = bare ] || { cp "$PACKS/blocks.pack" "$PACKS/sounds.pack" "$SD/wiicube/" && rm -rf "$SD/wiicube/world" \
+    && cp -R "$PACKS/world" "$SD/wiicube/"; } || exit 1
   cp "$W/package/READ ME.txt" "$W/package/MICROSOFT SIGN-IN.txt" "$OUT/" || exit 1
   python3 "$W/tools/licenses.py" "$OUT/LICENSES.txt" "$RUST" || exit 1
   if [ "$2" = bare ]; then echo "Done: $OUT"; else
     echo "Done. Copy these two folders onto your SD card:"
     echo "  sdcard/wiiu/apps/wiicube   into the card's wiiu/apps"
     echo "  sdcard/wiiu/wiicube        into the card's wiiu"
-    echo "Don't replace the card's whole wiiu folder: Aroma is in it. Don't share the .pack files: they are Mojang's."
+    echo "Don't replace the card's whole wiiu folder: Aroma is in it. Don't share the .pack files or world/: they are Mojang's."
   fi ;;
 shaders)
   need "$GLSLCOMPILER" "CafeGLSL's glslcompiler" GLSLCOMPILER
@@ -142,6 +143,9 @@ run)
     [ -f "$PACKS/$f" ] || [ -f "$CARD/$f" ] || fail "no $f yet: dev.sh packs"
     [ ! -f "$PACKS/$f" ] || cmp -s "$PACKS/$f" "$CARD/$f" || cp "$PACKS/$f" "$CARD/" || exit 1
   done
+  # Single player's world data.
+  [ ! -d "$PACKS/world" ] || cmp -s "$PACKS/world/behaviours.bin" "$CARD/world/behaviours.bin" \
+    || { rm -rf "$CARD/world" && cp -R "$PACKS/world" "$CARD/"; } || exit 1
   [ -f "$CARD/config.txt" ] || cp "$W/wiicube/src/config.txt" "$CARD/"
   # Cemu 2.6's recompiler gets some of our code wrong (comparisons made of carries), so things
   # break that work on a console; the interpreter is right. "run fast" is for timing only.

@@ -6,7 +6,7 @@ So far it has been run on a Mac only. Linux should work the same.
 | Part | By itself | What it does |
 | --- | --- | --- |
 | Tools | `./dev.sh setup` | Installs the right Rust with rustup, and fetches the Wii U's standard library and `cargo-wiiu` into `.tools/` |
-| Game data | `./dev.sh packs` | Makes `packs/blocks.pack` and `packs/sounds.pack` from your Minecraft |
+| Game data | `./dev.sh packs` | Makes `packs/blocks.pack`, `packs/sounds.pack` and `packs/world/` from your Minecraft |
 | App | `./dev.sh build` | Builds the app (`wiicube.rpx`) |
 
 To start over, delete `.tools/` and `packs/`.

@@ -15,7 +15,8 @@
 //! type's light; every state's physics (light emission and dampening, hardness, friction, outline
 //! and collision boxes); entity sizes; item names; the block textures as a 16×16 RGBA array with
 //! every mip level; and one image with the font, the HUD's sprites and an icon for every item. See
-//! `src/pack.rs` in the app for the byte layout; both sides are big-endian.
+//! `src/pack.rs` in the app for the byte layout; both sides are big-endian. Single player's world data
+//! goes into `world/` beside them (see `world.rs`).
 
 mod atlas;
 mod entities;
@@ -27,6 +28,7 @@ mod pictures;
 mod poses;
 mod sounds;
 mod species;
+mod world;
 
 use std::collections::HashMap;
 use std::fs;
@@ -952,6 +954,7 @@ fn main() {
     }
     fs::write(&out, &pack).expect("write the pack");
     sounds::write(&assets, &sounds, &out.with_file_name("sounds.pack"));
+    world::make(&resources, &out.with_file_name("world"));
     // HZ_IMAGE=file.png also writes the interface image, to look at.
     if let Ok(path) = std::env::var("HZ_IMAGE") {
         let mut e = png::Encoder::new(fs::File::create(path).expect("create the image"), atlas::WIDTH as u32, (atlas.image.len() / 4 / atlas::WIDTH) as u32);

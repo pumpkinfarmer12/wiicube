@@ -18,6 +18,9 @@ flate2 = "1"
 horizon-core = { path = "../vendor/horizon/crates/horizon-core" }
 # How models are posed: names of parts, and the test that poses them all.
 horizon-mobs = { path = "../vendor/horizon/crates/horizon-mobs" }
+# Single player's world data: the block behaviours' snapshot, and the configuration packets.
+horizon-world = { path = "../vendor/horizon/crates/horizon-world" }
+horizon-protocol = { path = "../vendor/horizon/crates/horizon-protocol" }
 
 [dev-dependencies]
 glam = "0.33"
