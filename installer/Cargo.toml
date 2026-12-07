@@ -1,0 +1,26 @@
+[package]
+name = "wiicube-installer"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Puts WiiCube on a Wii U's SD card, with its packs made from the player's own Minecraft"
+publish = false
+
+# Runs on the computer; its own workspace.
+[workspace]
+
+[dependencies]
+eframe = "0.37"
+rfd = "0.17"
+ureq = "2.12"
+sha1 = "0.10"
+serde_json = "1"
+horizon-prepare = { path = "../vendor/horizon/crates/horizon-prepare" }
+wiicube-prepare = { path = "../wiicube-prepare" }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[profile.release]
+# The packs take a while to make; the debug build would take far longer.
+opt-level = 3

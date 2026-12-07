@@ -30,6 +30,9 @@ cd wiicube
 
 Don't replace the card's whole `wiiu` folder. Aroma is in there.
 
+Or let the installer do it: `./dev.sh package bare && ./dev.sh installer`, then open the installer in `release/`
+([more](docs/building.md#giving-a-build-to-others)).
+
 ## More
 
 [Controls](package/READ%20ME.txt) · [Settings](docs/configuration.md) · [Troubleshooting](docs/troubleshooting.md) ·

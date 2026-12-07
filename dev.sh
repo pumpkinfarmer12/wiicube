@@ -6,6 +6,7 @@
 #   dev.sh build [demo]     build the app and its RPX
 #   dev.sh package          all of that, and an SD card's contents in sdcard/ (this is build.sh)
 #   dev.sh package bare     without the packs, in release/: the only kind to give to others
+#   dev.sh installer        the installer, with that app in it, in release/ (after package bare)
 #   dev.sh shaders          compile shaders/ again (only after changing them)
 #   dev.sh run [fast]       (re)start the app in Cemu; fast: with its recompiler
 #   dev.sh pad [ms] x ly=1  hold GamePad buttons and sticks in a demo build
@@ -128,6 +129,31 @@ package)
     echo "  sdcard/wiiu/apps/wiicube   into the card's wiiu/apps"
     echo "  sdcard/wiiu/wiicube        into the card's wiiu"
     echo "Don't replace the card's whole wiiu folder: Aroma is in it. Don't share the .pack files or world/: they are Mojang's."
+  fi ;;
+installer)
+  # Players run this: it makes the packs from their own Minecraft and writes the card (installer/).
+  [ -f "$W/release/wiiu/apps/wiicube/wiicube.wuhb" ] || fail "no app to put in it yet: dev.sh package bare"
+  step "Building the installer"
+  # (Source paths go into panic messages; a home folder is usually named after somebody.)
+  # (The folder may have spaces in it: the flags go one per unit separator.)
+  flags=$(printf '%s\037%s' "--remap-path-prefix=$HOME=~" "--remap-path-prefix=$W=.")
+  (cd "$W/installer" && CARGO_ENCODED_RUSTFLAGS="$flags" cargo build --release --locked) || exit 1
+  BIN="$W/installer/target/release/wiicube-installer"
+  ! LC_ALL=C grep -qi -- "$(basename "$HOME")" "$BIN" || fail "your user name is still in $BIN; look before sharing it"
+  if [ "$(uname)" = Darwin ]; then
+    APP="$W/release/WiiCube Installer.app"; rm -rf "$APP"; mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+    cp "$BIN" "$APP/Contents/MacOS/" && cp "$W/installer/Info.plist" "$APP/Contents/" || exit 1
+    ICONS="${TMPDIR:-/tmp}/wiicube.iconset"; rm -rf "$ICONS"; mkdir -p "$ICONS"
+    for size in 16 32 128 256 512; do
+      sips -z $size $size "$W/package/icon.png" --out "$ICONS/icon_${size}x${size}.png" > /dev/null
+      sips -z $((size * 2)) $((size * 2)) "$W/package/icon.png" --out "$ICONS/icon_${size}x${size}@2x.png" > /dev/null
+    done
+    iconutil -c icns "$ICONS" -o "$APP/Contents/Resources/icon.icns" && codesign -s - --force "$APP" || exit 1
+    python3 "$W/tools/licenses.py" "$W/release/LICENSES.txt" "$RUST" installer || exit 1
+    echo "Done: $APP"
+  else
+    cp "$BIN" "$W/release/" && python3 "$W/tools/licenses.py" "$W/release/LICENSES.txt" "$RUST" installer \
+      && echo "Done: $W/release/wiicube-installer"
   fi ;;
 shaders)
   need "$GLSLCOMPILER" "CafeGLSL's glslcompiler" GLSLCOMPILER

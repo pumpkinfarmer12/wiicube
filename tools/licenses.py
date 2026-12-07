@@ -2,7 +2,8 @@
 """Writes the copyright notices and licenses of everything that is linked into the app, for a build that is given
 to others. They come from the crates' own files in cargo's cache, for the versions in Cargo.lock.
 
-usage: licenses.py OUT.txt TOOLCHAIN   (dev.sh package does this)"""
+usage: licenses.py OUT.txt TOOLCHAIN [installer]   (dev.sh package and dev.sh installer do this; with installer,
+the installer's crates too, for the computer it is built on)"""
 import json
 import os
 import subprocess
@@ -28,10 +29,15 @@ OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
 """
 
 
-def linked():
+def host():
+    out = subprocess.run(["rustup", "run", sys.argv[2], "rustc", "-vV"], stdout=subprocess.PIPE, check=True, text=True).stdout
+    return next(line.split()[1] for line in out.splitlines() if line.startswith("host:"))
+
+
+def linked(crate, target):
     meta = json.loads(subprocess.run(
-        ["rustup", "run", sys.argv[2], "cargo", "metadata", "--locked", "--filter-platform", TARGET, "--format-version", "1"],
-        cwd=f"{ROOT}/wiicube", stdout=subprocess.PIPE, check=True).stdout)
+        ["rustup", "run", sys.argv[2], "cargo", "metadata", "--locked", "--filter-platform", target, "--format-version", "1"],
+        cwd=f"{ROOT}/{crate}", stdout=subprocess.PIPE, check=True).stdout)
     packages = {p["id"]: p for p in meta["packages"]}
     nodes = {n["id"]: n for n in meta["resolve"]["nodes"]}
     seen, todo = set(), [meta["resolve"]["root"]]
@@ -54,12 +60,33 @@ def texts(p):
         files = mit
     if files:
         return [open(os.path.join(folder, f), encoding="utf-8", errors="replace").read().strip() + "\n" for f in files]
-    assert p["name"] in WITHOUT, f"{p['name']} has no license file: look up its notice"
-    return [WITHOUT[p["name"]] + "\n" + MIT]
+    if p["name"] in WITHOUT:
+        return [WITHOUT[p["name"]] + "\n" + MIT]
+    return [declared(p, folder)]
 
 
+def declared(p, folder):
+    """A crate with no license file (the installer's egui and objc2 families): the license it declares, with its
+    authors, and the license files of what it carries (the fonts)."""
+    authors = ", ".join(a.split("<")[0].strip() for a in p.get("authors") or []) or f"the {p['name']} authors"
+    where = f"Its source code is at {p['repository'] or 'https://crates.io/crates/' + p['name']}\n"
+    if "MIT" in p["license"]:
+        text = f"The MIT License (MIT)\nCopyright (c) {authors}. {where}\n{MIT}"
+    elif p["license"] == "Apache-2.0":
+        text = f"Apache License 2.0: https://www.apache.org/licenses/LICENSE-2.0\nCopyright {authors}. Unmodified. {where}"
+    else:
+        raise SystemExit(f"{p['name']} has no license file and declares {p['license']}: look up its notice")
+    carried = sorted(f for f in os.listdir(os.path.join(folder, "fonts")) if f.endswith(".txt")) if os.path.isdir(os.path.join(folder, "fonts")) else []
+    for f in carried:
+        text += f"\nfonts/{f}:\n" + open(os.path.join(folder, "fonts", f), encoding="utf-8", errors="replace").read().strip() + "\n"
+    return text
+
+
+packages = {(p["name"], p["version"]): p for p in linked("wiicube", TARGET)}
+if "installer" in sys.argv[3:]:
+    packages.update({(p["name"], p["version"]): p for p in linked("installer", host())})
 groups = {}
-for p in linked():
+for p in sorted(packages.values(), key=lambda p: (p["name"], p["version"])):
     for text in texts(p):
         groups.setdefault(text, []).append(f"{p['name']} {p['version']} ({p['license']})")
 with open(sys.argv[1], "w", encoding="utf-8") as out:

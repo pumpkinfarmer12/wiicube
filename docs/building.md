@@ -34,10 +34,17 @@ HORIZON_MINECRAFT_DIR=/mnt/c/Users/NAME/AppData/Roaming/.minecraft
 
 ```sh
 ./dev.sh package bare
+./dev.sh installer
 ```
 
-This makes `release/` without the packs. `LICENSES.txt` has to go along with it. Whoever gets the build makes the
-packs themselves with `./dev.sh packs`, from the same version of this repository.
+This makes `release/` without the packs, and `WiiCube Installer` in it with the app inside. `LICENSES.txt` has to
+go along with it. Whoever gets it runs the installer: it makes the packs from their own Minecraft (Java comes with
+the launcher) and writes the card, keeping saves, sign-in and `config.txt`. The Mac app is signed only ad hoc, so
+the first start is right-click, Open.
+
+The installer is in `installer/`. Without a window: `wiicube-installer --card PATH [--minecraft PATH]`, or
+`--list` to see what it finds. On Windows, build it there with `cargo build --release` in `installer/`, with
+`WIICUBE_WUHB` set to the `wiicube.wuhb` from `release/` (nobody has tried that yet).
 
 ## How it works
 

@@ -6,7 +6,10 @@ You need a Wii U with Aroma (https://aroma.foryour.cafe), a Microsoft account th
 Edition, and for multiplayer a Java 26.3 server that the console can reach. The game plays only
 with that account signed in, alone or on any server. Signing in takes a little paperwork, once: see MICROSOFT SIGN-IN.txt.
 
-1. Copy two folders onto the SD card (about 470 MB, most of it sounds):
+1. Plug in the SD card and open WiiCube Installer: it finds your Minecraft (play 26.3 once in the
+   launcher first) and the card, makes the game files from your own copy, and writes about 500 MB.
+   On a Mac the first time: right-click it, then Open.
+   No installer? Copy two folders onto the SD card instead:
      wiiu/apps/wiicube   into the card's   wiiu/apps
      wiiu/wiicube        into the card's   wiiu
    DON'T replace the card's whole "wiiu" folder: Aroma is in it, and a Mac's "Replace" deletes it.
@@ -15,7 +18,7 @@ with that account signed in, alone or on any server. Signing in takes a little p
    Singleplayer: one creative world, kept in wiiu/wiicube/saves/world. The first start of it
    takes a while.
 
-A newer version: replace wiiu/apps/wiicube/wiicube.wuhb AND blocks.pack and the world folder in
+A newer version: run its installer again (your worlds and settings are kept). By hand: replace wiiu/apps/wiicube/wiicube.wuhb AND blocks.pack and the world folder in
 wiiu/wiicube (they belong together), and sounds.pack if it changed. Keep saves (your worlds) and
 the card's own config.txt (your servers and settings).
 
