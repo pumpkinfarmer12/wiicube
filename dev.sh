@@ -144,9 +144,10 @@ installer)
     APP="$W/release/WiiCube Installer.app"; rm -rf "$APP"; mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
     cp "$BIN" "$APP/Contents/MacOS/" && cp "$W/installer/Info.plist" "$APP/Contents/" || exit 1
     ICONS="${TMPDIR:-/tmp}/wiicube.iconset"; rm -rf "$ICONS"; mkdir -p "$ICONS"
+    [ -f "$W/package/mac.png" ] || python3 "$W/package/art.py" "$W/package" || exit 1
     for size in 16 32 128 256 512; do
-      sips -z $size $size "$W/package/icon.png" --out "$ICONS/icon_${size}x${size}.png" > /dev/null
-      sips -z $((size * 2)) $((size * 2)) "$W/package/icon.png" --out "$ICONS/icon_${size}x${size}@2x.png" > /dev/null
+      sips -z $size $size "$W/package/mac.png" --out "$ICONS/icon_${size}x${size}.png" > /dev/null
+      sips -z $((size * 2)) $((size * 2)) "$W/package/mac.png" --out "$ICONS/icon_${size}x${size}@2x.png" > /dev/null
     done
     iconutil -c icns "$ICONS" -o "$APP/Contents/Resources/icon.icns" && codesign -s - --force "$APP" || exit 1
     python3 "$W/tools/licenses.py" "$W/release/LICENSES.txt" "$RUST" installer || exit 1
