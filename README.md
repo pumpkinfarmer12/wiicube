@@ -6,7 +6,7 @@ NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR 
 
 You play with a Microsoft account that owns Java Edition, on every server. Signing in needs your own app ID that
 Mojang approved ([how](package/MICROSOFT%20SIGN-IN.txt)); until then the game can't be played. Single player is
-new: one creative world for now.
+new: one world, survival or creative; no crafting or mobs yet.
 
 ## You need
 

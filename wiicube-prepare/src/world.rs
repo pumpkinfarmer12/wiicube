@@ -2,7 +2,9 @@
 //! (`worldgen/`, `facts.json`), the block behaviours as a small snapshot (`behaviours.bin`; the
 //! JSON they come from would take 600 MB to read on the console), and what the server says while
 //! configuring (`config.bin`: its RegistryData and UpdateTags packets, each a big-endian length
-//! then the body) and the items' names by number (`items.txt`).
+//! then the body), the items' names by number (`items.txt`), what breaking each block drops
+//! (`loot.txt`: a block's name, a tab, its loot table as one line of JSON, with the named tool
+//! predicates and item tags written out) and what food does (`foods.txt`).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
@@ -124,6 +126,106 @@ pub fn make(resources: &Path, out: &Path) {
     fs::write(out.join("config.bin"), bytes).expect("write config.bin");
     let items = builtin.get("minecraft:item").expect("the item registry");
     fs::write(out.join("items.txt"), items.join("\n")).expect("write items.txt");
+    loot(&data, &out.join("loot.txt"));
+    foods(resources, &out.join("foods.txt"));
+}
+
+/// The blocks' loot tables, one a line, made simpler to read on the console: a condition that names
+/// a predicate file is that file, and `#tag` in a tool's items is the tag's items.
+fn loot(data: &Path, to: &Path) {
+    let mut names = Vec::new();
+    walk(&data.join("loot_table/blocks"), "", &mut names);
+    names.sort();
+    let mut text = String::new();
+    for name in names {
+        let Ok(bytes) = fs::read(data.join("loot_table/blocks").join(format!("{name}.json"))) else { continue };
+        let Ok(mut table) = serde_json::from_slice::<Value>(&bytes) else { continue };
+        inline(&mut table, data);
+        text.push_str(&format!("minecraft:{name}\t{table}\n"));
+    }
+    fs::write(to, text).expect("write loot.txt");
+}
+
+fn inline(v: &mut Value, data: &Path) {
+    match v {
+        Value::Object(map) => {
+            for (key, value) in map.iter_mut() {
+                if (key == "condition" || key == "term") && value.is_string() {
+                    let name = value.as_str().unwrap_or_default().trim_start_matches("minecraft:").to_string();
+                    if let Some(p) = fs::read(data.join("predicate").join(format!("{name}.json"))).ok().and_then(|b| serde_json::from_slice(&b).ok()) {
+                        *value = p;
+                    }
+                }
+                if key == "terms"
+                    && let Value::Array(list) = value
+                {
+                    for t in list.iter_mut().filter(|t| t.is_string()) {
+                        let name = t.as_str().unwrap_or_default().trim_start_matches("minecraft:").to_string();
+                        if let Some(p) = fs::read(data.join("predicate").join(format!("{name}.json"))).ok().and_then(|b| serde_json::from_slice(&b).ok()) {
+                            *t = p;
+                        }
+                    }
+                }
+                if key == "items" {
+                    let listed: Vec<String> = match value {
+                        Value::String(s) => vec![s.clone()],
+                        Value::Array(a) => a.iter().filter_map(|x| x.as_str().map(String::from)).collect(),
+                        _ => continue,
+                    };
+                    let mut out = Vec::new();
+                    for item in listed {
+                        match item.strip_prefix('#') {
+                            Some(tag) => item_tag(data, tag.trim_start_matches("minecraft:"), &mut out, &mut HashSet::new()),
+                            None => out.push(item),
+                        }
+                    }
+                    *value = Value::Array(out.into_iter().map(Value::String).collect());
+                    continue;
+                }
+                inline(value, data);
+            }
+        }
+        Value::Array(list) => list.iter_mut().for_each(|x| inline(x, data)),
+        _ => {}
+    }
+}
+
+/// An item tag's items, tags in it opened up.
+fn item_tag(data: &Path, tag: &str, out: &mut Vec<String>, seen: &mut HashSet<String>) {
+    if !seen.insert(tag.to_owned()) {
+        return;
+    }
+    let file: Value = fs::read(data.join("tags/item").join(format!("{tag}.json"))).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    for value in file["values"].as_array().into_iter().flatten() {
+        let id = value.as_str().or_else(|| value["id"].as_str()).unwrap_or_default();
+        match id.strip_prefix('#') {
+            Some(inner) => item_tag(data, inner.trim_start_matches("minecraft:"), out, seen),
+            None if !out.iter().any(|o| o == id) => out.push(id.to_owned()),
+            None => {}
+        }
+    }
+}
+
+/// Each food, a line: its name, nutrition, saturation, whether it can be eaten when full, how many
+/// ticks eating takes, and what is left in the hand after (or -).
+fn foods(resources: &Path, to: &Path) {
+    let components: Value = serde_json::from_slice(&fs::read(resources.join("items.json")).expect("items.json")).expect("items.json");
+    let mut text = String::new();
+    for (name, c) in components.as_object().into_iter().flatten() {
+        let food = &c["minecraft:food"];
+        if food.is_null() {
+            continue;
+        }
+        let ticks = (c["minecraft:consumable"]["consume_seconds"].as_f64().unwrap_or(1.6) * 20.0) as i32;
+        let left = c["minecraft:use_remainder"]["id"].as_str().unwrap_or("-");
+        text.push_str(&format!(
+            "{name} {} {} {} {ticks} {left}\n",
+            food["nutrition"].as_i64().unwrap_or(0),
+            food["saturation"].as_f64().unwrap_or(0.0),
+            u8::from(food["can_always_eat"].as_bool().unwrap_or(false)),
+        ));
+    }
+    fs::write(to, text).expect("write foods.txt");
 }
 
 /// The JSON files under `dir`, as paths without `.json`.

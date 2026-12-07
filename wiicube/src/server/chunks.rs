@@ -102,6 +102,7 @@ pub fn start(folder: PathBuf, generator: OverworldGenerator, biomes: BiomeIds) -
                 registry: generator.data().registry(),
             };
             worker.run(asked, tell);
+            println!("single player: the chunk thread has stopped");
         })
         .expect("chunk thread");
     (ask, told)
@@ -124,7 +125,16 @@ impl Worker {
     fn run(&mut self, asked: Receiver<Ask>, tell: Sender<Got>) {
         let mut wanted: Vec<(i32, i32)> = Vec::new();
         loop {
-            let next = if wanted.is_empty() { asked.recv().ok() } else { asked.try_recv().ok() };
+            let next = if wanted.is_empty() {
+                // The server has gone (its world was left): so does this. Going round again instead
+                // would take the workers' cores from the mesher for good.
+                match asked.recv() {
+                    Ok(ask) => Some(ask),
+                    Err(_) => return,
+                }
+            } else {
+                asked.try_recv().ok()
+            };
             if let Some(ask) = next {
                 let _work = crate::sys::work();
                 match ask {

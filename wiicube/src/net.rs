@@ -573,8 +573,9 @@ fn reason(tag: &Tag) -> String {
 /// Where to play.
 pub enum Target {
     Server(String, u16),
-    /// Single player: a world's folder, and the blocks' (emission, dampening) for its light.
-    World(String, Arc<Vec<(u8, u8)>>),
+    /// Single player: a world's folder, what the server needs from the game's data, and whether
+    /// it is played in creative.
+    World(String, Arc<crate::server::Given>, bool),
 }
 
 /// Plays until the connection ends; the reason goes to `status`.
@@ -591,15 +592,15 @@ pub fn run(
     let mut session = Session::default();
     let (mut host, mut port, world) = match target {
         Target::Server(host, port) => (host, port, None),
-        Target::World(folder, light) => (String::new(), 0, Some((folder, light))),
+        Target::World(folder, given, creative) => (String::new(), 0, Some((folder, given, creative))),
     };
     let mut hops = 0;
     let result = loop {
         let result = (|| {
             let (me, reader, writer) = match &world {
-                Some((folder, light)) => {
+                Some((folder, given, creative)) => {
                     let me = account::player()?;
-                    let (to, from) = crate::server::start(folder.clone(), me.clone(), view_distance, light.clone());
+                    let (to, from) = crate::server::start(folder.clone(), me.clone(), view_distance, given.clone(), *creative);
                     (me, Tap::Local(from), Wire::Local(to))
                 }
                 None => {

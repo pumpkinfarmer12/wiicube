@@ -568,7 +568,9 @@ impl Engine {
                 // The menu's song may be ready only once the game has begun.
                 Some(_) if name != self.tune.name && (self.tune.now || name == Tune::menu().name) => {}
                 Some(pcm) if self.loud.0 > 0.0 => self.begin(Playing { music: true, ..Playing::new(Arc::new(pcm), 1.0, (0xFFFF, 1)) }, 0),
-                _ => self.next_song = Some(Instant::now() + Duration::from_secs(60)),
+                // Turned off meanwhile: turned up again, a song is asked for then.
+                Some(_) => {}
+                None => self.next_song = Some(Instant::now() + Duration::from_secs(60)),
             }
         }
         if let Ok((r, pcm)) = self.records.1.try_recv()
@@ -580,7 +582,9 @@ impl Engine {
         let (name, (least, most)) = (self.tune.name.clone(), self.tune.waits);
         if self.next_song.is_some_and(|t| t <= Instant::now()) {
             self.next_song = None;
-            if let Some(at) = self.by_name.get(&name).copied().and_then(|e| self.choose(e)).and_then(|(file, _)| self.place_of(file)) {
+            // With the music off, no song is read: a whole one decoded is some 60 MiB.
+            if self.loud.0 > 0.0
+                && let Some(at) = self.by_name.get(&name).copied().and_then(|e| self.choose(e)).and_then(|(file, _)| self.place_of(file)) {
                 // A song takes a while to read and decode, behind everything else.
                 let (tx, path) = (self.songs.0.clone(), self.path.clone());
                 let _ = crate::sys::thread("song").spawn(move || {

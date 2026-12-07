@@ -33,6 +33,8 @@ pub enum Page {
     Attribution,
     /// The game menu.
     Pause,
+    /// Single player's world, played in survival or creative.
+    Mode,
     Connecting,
     /// The server sends the player elsewhere.
     Reconfiguring,
@@ -45,8 +47,8 @@ pub enum Page {
 /// What is to be done.
 pub enum Wish {
     Join(Server),
-    /// Single player.
-    Play,
+    /// Single player: in creative, or survival.
+    Play(bool),
     Resume,
     Leave,
     Respawn,
@@ -142,6 +144,8 @@ enum Id {
     Leave,
     Respawn,
     Title,
+    Survival,
+    Creative,
 }
 
 enum Look {
@@ -491,6 +495,12 @@ impl Front {
             }
             Page::Reconfiguring => add(Id::Leave, mid - 100.0, HEIGHT / 2.0 + 24.0, 200.0, "Disconnect".into(), Look::Button),
             Page::Connecting => add(Id::Leave, mid - 100.0, HEIGHT / 2.0 + 24.0, 200.0, "Cancel".into(), Look::Button),
+            Page::Mode => {
+                let y = (HEIGHT / 4.0 + 48.0).floor();
+                add(Id::Survival, mid - 100.0, y, 200.0, "Survival".into(), Look::Button);
+                add(Id::Creative, mid - 100.0, y + 24.0, 200.0, "Creative".into(), Look::Button);
+                add(Id::Done, mid - 100.0, y + 72.0, 200.0, "Cancel".into(), Look::Button);
+            }
             Page::Lost(_) => add(Id::Title, mid - 100.0, (HEIGHT / 2.0 + 40.0).floor(), 200.0, "Back to Server List".into(), Look::Button),
             Page::Dead { hardcore, .. } => {
                 let y = (HEIGHT / 4.0 + 72.0).floor();
@@ -700,7 +710,9 @@ impl Front {
             Id::Multiplayer => self.open(Page::Servers),
             // As joining a server: signed in first.
             Id::Singleplayer if account::player().is_err() => self.open(Page::Account),
-            Id::Singleplayer => return Some(Wish::Play),
+            Id::Singleplayer => self.open(Page::Mode),
+            Id::Survival => return Some(Wish::Play(false)),
+            Id::Creative => return Some(Wish::Play(true)),
             Id::Options => self.open(Page::Options),
             Id::Quit => return Some(Wish::Quit),
             Id::Account => self.open(Page::Account),
@@ -834,6 +846,7 @@ impl Front {
             Page::Sounds => "Music & Sound Options",
             Page::Pause => "Game Menu",
             Page::Attribution => "Credits and Attribution",
+            Page::Mode => "Singleplayer",
             _ => "",
         };
         let list = matches!(self.page, Page::Servers | Page::Options | Page::Account | Page::Video | Page::Controls | Page::Buttons(_) | Page::Sounds | Page::Chat | Page::Access);
@@ -864,6 +877,12 @@ impl Front {
             }
             Page::Account => draw_account(c),
             Page::Reconfiguring => c.centred("Reconfiguring...", HEIGHT / 2.0 - 30.0, WHITE),
+            Page::Mode => {
+                let grey = [160, 160, 160, 255];
+                c.centred("The same world either way: choose how to play it.", (HEIGHT / 4.0 + 20.0).floor(), grey);
+                c.centred("Survival: gather, build, and keep fed and alive.", (HEIGHT / 4.0 + 100.0).floor(), grey);
+                c.centred("Creative: every block, flying, nothing can hurt you.", (HEIGHT / 4.0 + 110.0).floor(), grey);
+            }
             Page::Connecting => {
                 let dots = ["O o o", "o O o", "o o O", "o O o"][(c.now * 3.3) as usize % 4];
                 c.centred("Connecting to the server...", HEIGHT / 2.0 - 30.0, WHITE);

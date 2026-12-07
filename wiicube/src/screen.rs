@@ -129,7 +129,7 @@ impl Kind {
     }
 
     /// Its picture, how big it is, where the slots of its own are, and where the player's start.
-    fn layout(self) -> (&'static str, (f32, f32), Vec<(f32, f32)>, (f32, f32)) {
+    pub(crate) fn layout(self) -> (&'static str, (f32, f32), Vec<(f32, f32)>, (f32, f32)) {
         let grid = |x: f32, y: f32, w: usize, h: usize| -> Vec<(f32, f32)> { (0..w * h).map(|i| (x + (i % w) as f32 * 18.0, y + (i / w) as f32 * 18.0)).collect() };
         let usual = (176.0, 166.0);
         let mine = (8.0, 84.0);

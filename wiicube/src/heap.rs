@@ -30,6 +30,8 @@ const MANY: [u8; MOST / 64 + 1] = {
 const SMALL_CHUNK: usize = 64 << 10;
 const BIG_CHUNK: usize = 256 << 10;
 const CHUNK_ALIGN: usize = 8192;
+/// What the chunks come to: the pieces are never given back to the console, only kept for reuse.
+static CHUNKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// One size's pieces: those given back, and what is left of the last chunk.
 #[repr(align(64))]
@@ -101,6 +103,7 @@ unsafe impl GlobalAlloc for Heap {
             if new.is_null() {
                 return null_mut();
             }
+            CHUNKS.fetch_add(chunk, std::sync::atomic::Ordering::Relaxed);
             spinlock::uninterruptible_acquire(p.lock.get());
             let rest = &mut *p.rest.get();
             if rest.1 < size {
@@ -144,6 +147,11 @@ unsafe impl GlobalAlloc for Heap {
             to
         }
     }
+}
+
+/// How much the small pieces have taken of the console's heap, in bytes, used or not.
+pub fn pieces() -> usize {
+    CHUNKS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// How much the console's heap has left, in bytes.

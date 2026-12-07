@@ -32,7 +32,8 @@ For `dev.sh log` turn on all categories in Cemu's logging settings.
 
 Single player (`wiicube/src/server.rs`) reads `packs/world/`. The recompiler can't read its generator data, so test it
 with the interpreter, which takes about two minutes to load and is slow to make chunks: a `view_distance` of 2 on
-Cemu's card helps.
+Cemu's card helps. A demo build joins the first server by itself, so leave `server =` empty on the card to test it.
+Once read, the world data is kept: a world opened again opens in seconds.
 
 ## Demo builds
 

@@ -6,11 +6,14 @@
 //! What it needs is in `world/` beside the packs (see `wiicube-prepare/src/world.rs`); each world
 //! is a folder in `saves/`, with vanilla's region files.
 //!
-//! So far: a creative world to walk about in, build and break, saved as it goes. Not yet: other
-//! game modes, mobs and items on the ground, block entities (chests keep nothing), random ticks,
-//! the other dimensions, commands and chat.
+//! So far: a world to play in creative or survival, saved as it goes. Survival has breaking with
+//! the right tool, what blocks drop, items on the ground to pick up and throw, health, hunger,
+//! eating, falling, dying and living again. Not yet: crafting, mobs, block entities (chests keep
+//! nothing), drowning, burning, random ticks, the other dimensions, commands and chat.
 
 mod chunks;
+mod dropped;
+mod loot;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -20,7 +23,8 @@ use std::time::{Duration, Instant};
 use horizon_core::geometry::{BlockHit, Direction, Vec3};
 use horizon_core::nbt::{self, Compound, JavaString, Limits, NamedTag, Tag};
 use horizon_core::position::{BlockPos, ChunkPos};
-use horizon_core::random::LegacyRandom;
+use horizon_core::random::{LegacyRandom, RandomSource};
+use horizon_world::food::{Difficulty, FoodData, FoodWorld};
 use horizon_protocol::buf::Reader;
 use horizon_protocol::item::Stack;
 use horizon_protocol::packets::{Empty, configuration, play};
@@ -32,6 +36,30 @@ use horizon_world::worldgen::generator::{GeneratorData, OverworldGenerator};
 use crate::queue::{Receiver, RecvTimeoutError, Sender};
 use crate::sys;
 use chunks::{Ask, Column, Got};
+use dropped::Dropped;
+
+/// What the game knows that the server needs too.
+pub struct Given {
+    /// Each state's (emission, dampening), for light.
+    pub light: Arc<Vec<(u8, u8)>>,
+    pub items: Arc<Vec<crate::pack::Item>>,
+    pub blocks: Vec<Solid>,
+    /// The item entity's type.
+    pub item_entity: i32,
+}
+
+/// What a block state is like to break and to stand on.
+#[derive(Clone, Copy, Default)]
+pub struct Solid {
+    /// -1: it can't be broken.
+    pub hardness: f32,
+    pub requires_tool: bool,
+    /// Which tool rules' block lists it is in, a bit each.
+    pub lists: u32,
+    /// The top of its collision (0: none).
+    pub top: f32,
+    pub climbable: bool,
+}
 
 /// Where the world data is, and the worlds.
 fn data_folder() -> PathBuf {
@@ -45,7 +73,7 @@ pub fn saves_folder() -> PathBuf {
 /// Starts the server for the world in `saves/<folder>`, for the player `me`: what the game sends
 /// goes in the first, what the server says comes out of the second. An empty message from the
 /// game means it has gone: the world is saved, and the server stops.
-pub fn start(folder: String, me: (String, u128), view: i8, light: Arc<Vec<(u8, u8)>>) -> (Sender<Vec<u8>>, Receiver<Vec<u8>>) {
+pub fn start(folder: String, me: (String, u128), view: i8, given: Arc<Given>, creative: bool) -> (Sender<Vec<u8>>, Receiver<Vec<u8>>) {
     let (to_server, inbox) = crate::queue::channel();
     let (outbox, from_server) = crate::queue::channel();
     sys::thread("server")
@@ -55,8 +83,12 @@ pub fn start(folder: String, me: (String, u128), view: i8, light: Arc<Vec<(u8, u
             let _work = sys::work();
             let out = Out(outbox);
             let started = Instant::now();
-            let data = match Data::load(light) {
-                Ok(data) => data,
+            let kept = KEPT.lock().ok().and_then(|mut k| k.take());
+            let data = match kept.map_or_else(|| Data::load(given.clone()), Ok) {
+                Ok(mut data) => {
+                    data.given = given;
+                    data
+                }
                 Err(e) => {
                     println!("single player: {e}");
                     out.config(configuration::Clientbound::Disconnect(configuration::Disconnect { reason: Tag::String(JavaString::from(format!("This world can't be opened: {e}").as_str())) }));
@@ -64,7 +96,7 @@ pub fn start(folder: String, me: (String, u128), view: i8, light: Arc<Vec<(u8, u
                 }
             };
             println!("single player: world data read in {:.1} s", started.elapsed().as_secs_f32());
-            let mut server = match Server::open(data, &folder, me, view) {
+            let mut server = match Server::open(data, &folder, me, view, creative) {
                 Ok(server) => server,
                 Err(e) => {
                     println!("single player: {e}");
@@ -77,10 +109,17 @@ pub fn start(folder: String, me: (String, u128), view: i8, light: Arc<Vec<(u8, u
             let _work = sys::work();
             server.save_all(true);
             println!("single player: stopped ({})", result.err().unwrap_or_else(|| "left".into()));
+            if let Ok(mut k) = KEPT.lock() {
+                *k = Some(server.data);
+            }
         })
         .expect("server thread");
     (to_server, from_server)
 }
+
+/// The world data, once read: kept for the next world opened, which then opens at once (reading it
+/// takes a minute or two).
+static KEPT: std::sync::Mutex<Option<Data>> = std::sync::Mutex::new(None);
 
 /// What the server says.
 struct Out(Sender<Vec<u8>>);
@@ -107,14 +146,20 @@ struct Data {
     /// RegistryData and UpdateTags, ready to send.
     config: Vec<Vec<u8>>,
     items: Vec<String>,
+    item_ids: HashMap<String, i32>,
     biomes: Vec<String>,
     overworld: i32,
-    light: Arc<Vec<(u8, u8)>>,
     air: Vec<bool>,
+    damage_types: Vec<String>,
+    enchantments: Vec<String>,
+    /// Nutrition, saturation, whether it is eaten when full, ticks, what is left after.
+    foods: HashMap<i32, (i32, f32, bool, i32, Option<i32>)>,
+    loot: loot::Tables,
+    given: Arc<Given>,
 }
 
 impl Data {
-    fn load(light: Arc<Vec<(u8, u8)>>) -> Result<Data, String> {
+    fn load(given: Arc<Given>) -> Result<Data, String> {
         let dir = data_folder();
         if !dir.join("behaviours.bin").exists() {
             return Err("there is no world data on the SD card (wiiu/wiicube/world): make the packs again".into());
@@ -147,9 +192,26 @@ impl Data {
         };
         let biomes = names("minecraft:worldgen/biome");
         let overworld = names("minecraft:dimension_type").iter().position(|n| n == "minecraft:overworld").unwrap_or(0) as i32;
-        let items = std::fs::read_to_string(dir.join("items.txt")).map_err(|e| e.to_string())?.lines().map(String::from).collect();
+        let items: Vec<String> = std::fs::read_to_string(dir.join("items.txt")).map_err(|e| e.to_string())?.lines().map(String::from).collect();
+        let item_ids: HashMap<String, i32> = items.iter().enumerate().map(|(i, n)| (n.clone(), i as i32)).collect();
         let air = flags.iter().map(|f| f.0).collect();
-        Ok(Data { registry, flags, behaviours, generator, config, items, biomes, overworld, light, air })
+        let damage_types = names("minecraft:damage_type");
+        let enchantments = names("minecraft:enchantment");
+        let mut foods = HashMap::new();
+        for line in std::fs::read_to_string(dir.join("foods.txt")).unwrap_or_default().lines() {
+            let w: Vec<&str> = line.split(' ').collect();
+            if let [name, nutrition, saturation, always, ticks, left] = w[..]
+                && let Some(&id) = item_ids.get(name)
+            {
+                let left = item_ids.get(left).copied();
+                foods.insert(id, (nutrition.parse().unwrap_or(0), saturation.parse().unwrap_or(0.0), always == "1", ticks.parse().unwrap_or(32), left));
+            }
+        }
+        let loot = loot::Tables::load(&dir.join("loot.txt"));
+        if loot.is_empty() {
+            println!("single player: no loot.txt in the world data: blocks drop nothing (make the packs again)");
+        }
+        Ok(Data { registry, flags, behaviours, generator, config, items, item_ids, biomes, overworld, air, damage_types, enchantments, foods, loot, given })
     }
 }
 
@@ -166,13 +228,38 @@ struct Player {
     /// InventoryMenu's slots: 0 the result, 1-4 crafting, 5-8 armour, 9-35 the inventory, 36-44
     /// the hotbar, 45 the offhand.
     slots: Vec<Option<Stack>>,
+    /// What the pointer holds in the inventory.
+    carried: Option<Stack>,
+    /// The inventory's state number, as AbstractContainerMenu counts.
+    state: i32,
+    health: f32,
+    food: FoodData,
+    /// How far fallen since last on the ground.
+    fall: f64,
+    on_ground: bool,
+    sprinting: bool,
+    dead: bool,
+    /// The block being broken, the tick that started, and its state then.
+    breaking: Option<(BlockPos, i64, BlockStateId)>,
+    /// A block let go of too soon: it breaks when the time is up (ServerPlayerGameMode's delayed
+    /// destroy).
+    finishing: Option<(BlockPos, i64, BlockStateId)>,
+    /// What is being eaten: the slot, and the ticks left.
+    eating: Option<(usize, i32)>,
+    /// What the game was last told of health and food.
+    told: (f32, i32, f32),
 }
 
 const SLOTS: usize = 46;
+const ME: i32 = 1;
 
 struct Server {
     data: Data,
     folder: PathBuf,
+    name: String,
+    creative: bool,
+    dropped: Vec<Dropped>,
+    next_entity: i32,
     seed: i64,
     time: i64,
     spawn: Option<[i32; 3]>,
@@ -196,12 +283,33 @@ struct Server {
 }
 
 impl Server {
-    fn open(data: Data, folder: &str, me: (String, u128), view: i8) -> Result<Server, String> {
+    fn open(data: Data, folder: &str, me: (String, u128), view: i8, creative: bool) -> Result<Server, String> {
         let folder = saves_folder().join(folder);
         std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
         let saved = read_level(&folder.join("level.dat"));
         let seed = saved.as_ref().and_then(|d| long(d, "seed")).unwrap_or_else(new_seed);
-        let mut player = Player { uuid: me.1, pos: [0.0, 100.0, 0.0], yaw: 0.0, pitch: 0.0, flying: false, sneaking: false, held: 0, slots: vec![None; SLOTS], };
+        let mut player = Player {
+            uuid: me.1,
+            pos: [0.0, 100.0, 0.0],
+            yaw: 0.0,
+            pitch: 0.0,
+            flying: false,
+            sneaking: false,
+            held: 0,
+            slots: vec![None; SLOTS],
+            carried: None,
+            state: 0,
+            health: 20.0,
+            food: FoodData::default(),
+            fall: 0.0,
+            on_ground: true,
+            sprinting: false,
+            dead: false,
+            breaking: None,
+            finishing: None,
+            eating: None,
+            told: (-1.0, -1, -1.0),
+        };
         let mut spawn = None;
         let mut time = 0;
         if let Some(d) = &saved {
@@ -223,8 +331,22 @@ impl Server {
             player.pos = [f64::from(spawn_column[0]) + 0.5, f64::MIN, f64::from(spawn_column[1]) + 0.5];
         }
         println!("single player: world {} (seed {seed})", folder.display());
+        // Left dead: alive again where the world begins.
+        if player.health <= 0.0 {
+            (player.health, player.food) = (20.0, FoodData::default());
+            if let Some([x, y, z]) = spawn {
+                player.pos = [f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5];
+            }
+        }
+        if !creative {
+            player.flying = false;
+        }
         Ok(Server {
             folder,
+            name: me.0,
+            creative,
+            dropped: Vec::new(),
+            next_entity: ME + 1,
             seed,
             time,
             spawn: spawn.or(Some([spawn_column[0], i32::MIN, spawn_column[1]])),
@@ -316,7 +438,7 @@ impl Server {
     /// PlayerList.placeNewPlayer, as far as it goes here.
     fn login(&mut self, out: &Out) {
         out.play(play::Clientbound::Login(play::Login {
-            player_id: 1,
+            player_id: ME,
             hardcore: false,
             levels: vec!["minecraft:overworld".into(), "minecraft:the_nether".into(), "minecraft:the_end".into()],
             max_players: 8,
@@ -325,29 +447,65 @@ impl Server {
             reduced_debug_info: false,
             show_death_screen: true,
             limited_crafting: false,
-            spawn: play::SpawnInfo {
-                dimension_type: self.data.overworld,
-                dimension: "minecraft:overworld".into(),
-                seed: hashed_seed(self.seed),
-                game_type: 1,
-                previous_game_type: None,
-                debug: false,
-                flat: false,
-                last_death: None,
-                portal_cooldown: 0,
-                sea_level: 63,
-            },
+            spawn: self.spawn_info(),
             online_mode: false,
             enforces_secure_chat: false,
         }));
+        self.tell_player(out);
+        self.joined = true;
+    }
+
+    fn spawn_info(&self) -> play::SpawnInfo {
+        play::SpawnInfo {
+            dimension_type: self.data.overworld,
+            dimension: "minecraft:overworld".into(),
+            seed: hashed_seed(self.seed),
+            game_type: if self.creative { 1 } else { 0 },
+            previous_game_type: None,
+            debug: false,
+            flat: false,
+            last_death: None,
+            portal_cooldown: 0,
+            sea_level: 63,
+        }
+    }
+
+    /// What the game is told of the player on joining and on living again.
+    fn tell_player(&mut self, out: &Out) {
         // Abilities.pack: invulnerable, flying, may fly, instabuild.
-        out.play(play::Clientbound::PlayerAbilities(play::PlayerAbilities { flags: 1 | if self.player.flying { 2 } else { 0 } | 4 | 8, flying_speed: 0.05, walking_speed: 0.1 }));
+        let flags = if self.creative { 1 | if self.player.flying { 2 } else { 0 } | 4 | 8 } else { 0 };
+        out.play(play::Clientbound::PlayerAbilities(play::PlayerAbilities { flags, flying_speed: 0.05, walking_speed: 0.1 }));
         out.play(play::Clientbound::SetHeldSlot(play::SetHeldSlot { slot: self.player.held as i32 }));
-        out.play(play::Clientbound::ContainerSetContent(play::ContainerSetContent { container: 0, state: 0, items: self.player.slots.clone(), carried: None }));
+        self.tell_inventory(out);
+        self.player.told = (-1.0, -1, -1.0);
+        self.tell_health(out);
         out.play(play::Clientbound::SetTime(play::SetTime { game_time: self.time, clocks: Vec::new() }));
         // LEVEL_CHUNKS_LOAD_START: "Loading terrain" until the chunk the player is in comes.
         out.play(play::Clientbound::GameEvent(play::GameEvent { event: 13, param: 0.0 }));
-        self.joined = true;
+        for d in &self.dropped {
+            for p in d.spawn(self.data.given.item_entity) {
+                out.play(p);
+            }
+        }
+    }
+
+    fn tell_inventory(&mut self, out: &Out) {
+        self.player.state = (self.player.state + 1) & 32767;
+        out.play(play::Clientbound::ContainerSetContent(play::ContainerSetContent { container: 0, state: self.player.state, items: self.player.slots.clone(), carried: self.player.carried.clone() }));
+    }
+
+    fn tell_slots(&mut self, changed: &[usize], out: &Out) {
+        for &i in changed {
+            out.play(play::Clientbound::ContainerSetSlot(play::ContainerSetSlot { container: 0, state: self.player.state, slot: i as i16, item: self.player.slots[i].clone() }));
+        }
+    }
+
+    fn tell_health(&mut self, out: &Out) {
+        let now = (self.player.health, self.player.food.food, self.player.food.saturation);
+        if !self.creative && now != self.player.told {
+            self.player.told = now;
+            out.play(play::Clientbound::SetHealth(play::SetHealth { health: now.0, food: now.1, saturation: now.2 }));
+        }
     }
 
     fn tick(&mut self, out: &Out) {
@@ -378,12 +536,361 @@ impl Server {
                 let mut level = Level { chunks: &mut self.chunks, random: &mut self.random, time: self.time, changed: &mut changed };
                 self.data.behaviours.tick_scheduled(&mut level, &mut self.ticks);
             }
+            self.fallen_off(&changed, None, out);
             self.tell_changes(&changed, out);
         }
         self.send_chunks(out);
+        if self.joined && self.teleport.is_none() {
+            self.tick_player(out);
+            self.tick_dropped(out);
+        }
         if self.time % 20 == 0 {
             out.play(play::Clientbound::SetTime(play::SetTime { game_time: self.time, clocks: Vec::new() }));
         }
+    }
+
+    /// ServerPlayer.tick, for survival: hunger, eating, a block let go of too soon, the void.
+    fn tick_player(&mut self, out: &Out) {
+        // (A new world's player isn't anywhere until the ground under the spawn point is.)
+        if self.creative || self.player.dead || self.player.pos[1] == f64::MIN || self.teleports == 0 {
+            return;
+        }
+        let mut food = self.player.food;
+        let mut hooks = Hunger { health: self.player.health, starved: false };
+        let _ = food.tick(&mut hooks);
+        self.player.food = food;
+        self.player.health = hooks.health;
+        if hooks.starved {
+            self.hurt(1.0, "minecraft:starve", out);
+        }
+        if let Some((slot, ticks)) = self.player.eating {
+            if ticks > 1 {
+                self.player.eating = Some((slot, ticks - 1));
+            } else {
+                self.player.eating = None;
+                self.eaten(slot, out);
+            }
+        }
+        if let Some((pos, start, state)) = self.player.finishing {
+            if self.block_at(pos) != state {
+                self.player.finishing = None;
+            } else if self.progress(state) * (self.time - start + 1) as f32 >= 1.0 {
+                self.player.finishing = None;
+                self.break_block(pos, out);
+            }
+        }
+        // Entity.onBelowWorld.
+        if self.player.pos[1] < f64::from(chunks::MIN_Y - 64) && self.time % 10 == 0 {
+            self.hurt(4.0, "minecraft:out_of_world", out);
+        }
+        self.tell_health(out);
+    }
+
+    /// Items about: they move, go when their time is up, and are picked up.
+    fn tick_dropped(&mut self, out: &Out) {
+        if self.dropped.is_empty() {
+            return;
+        }
+        let mut gone = Vec::new();
+        let mut dropped = std::mem::take(&mut self.dropped);
+        {
+            let ground = Ground { chunks: &self.chunks, data: &self.data };
+            for d in &mut dropped {
+                if !d.tick(&ground) {
+                    gone.push(d.id);
+                } else if let Some(p) = d.moved() {
+                    out.play(p);
+                }
+            }
+        }
+        dropped.retain(|d| !gone.contains(&d.id));
+        // Player.touch: what is near enough comes to the player (ItemEntity.playerTouch).
+        if !self.player.dead {
+            let [x, y, z] = self.player.pos;
+            let mut changed = Vec::new();
+            for d in &mut dropped {
+                let near = (d.pos[0] - x).abs() <= 1.425 && (d.pos[2] - z).abs() <= 1.425 && d.pos[1] >= y - 0.75 && d.pos[1] <= y + 2.3;
+                if !near || d.wait > 0 {
+                    continue;
+                }
+                let (took, slots) = dropped::add(&mut self.player.slots, self.player.held, &d.stack, &self.data.given.items);
+                if took == 0 {
+                    continue;
+                }
+                out.play(play::Clientbound::TakeItemEntity(play::TakeItemEntity { item: d.id, player: ME, amount: took }));
+                d.stack.count -= took;
+                if d.stack.count <= 0 {
+                    gone.push(d.id);
+                } else {
+                    out.play(d.data());
+                }
+                changed.extend(slots);
+            }
+            changed.sort_unstable();
+            changed.dedup();
+            self.tell_slots(&changed, out);
+        }
+        dropped.retain(|d| d.stack.count > 0);
+        if !gone.is_empty() {
+            out.play(play::Clientbound::RemoveEntities(play::RemoveEntities { ids: gone }));
+        }
+        self.dropped = dropped;
+    }
+
+    /// Something in the world as an item: Block.popResource (`thrown` none) or Player.drop.
+    fn drop_item(&mut self, at: [f64; 3], stack: Stack, thrown: Option<bool>, out: &Out) {
+        if stack.count <= 0 {
+            return;
+        }
+        let r = &mut self.random;
+        let (pos, vel, wait) = match thrown {
+            None => {
+                let mut jitter = || f64::from(r.next_float()) * 0.5 - 0.25;
+                let pos = [at[0] + jitter(), at[1] + jitter() - 0.125, at[2] + jitter()];
+                let vel = [r.next_double() * 0.2 - 0.1, 0.2, r.next_double() * 0.2 - 0.1];
+                (pos, vel, 10)
+            }
+            // Dying: every way.
+            Some(false) => {
+                let (f, turn) = (f64::from(r.next_float()) * 0.5, f64::from(r.next_float()) * std::f64::consts::TAU);
+                ([at[0], at[1] + 1.32, at[2]], [-turn.sin() * f, 0.2, turn.cos() * f], dropped::THROWN_WAIT)
+            }
+            // Thrown: where the player looks.
+            Some(true) => {
+                let (yaw, pitch) = (f64::from(self.player.yaw).to_radians(), f64::from(self.player.pitch).to_radians());
+                let (spread, turn) = (f64::from(r.next_float()) * 0.02, f64::from(r.next_float()) * std::f64::consts::TAU);
+                let up = f64::from(r.next_float() - r.next_float()) * 0.1;
+                let vel = [-yaw.sin() * pitch.cos() * 0.3 + turn.cos() * spread, -pitch.sin() * 0.3 + 0.1 + up, yaw.cos() * pitch.cos() * 0.3 + turn.sin() * spread];
+                ([at[0], at[1] + 1.32, at[2]], vel, dropped::THROWN_WAIT)
+            }
+        };
+        let uuid = (u128::from(self.random.next_long() as u64) << 64 | u128::from(self.random.next_long() as u64)) & !(0xF000 << 64) | (0x4000 << 64);
+        let d = Dropped { id: self.next_entity, uuid, pos, vel, stack, age: 0, wait, on_ground: false, told: pos };
+        self.next_entity += 1;
+        for p in d.spawn(self.data.given.item_entity) {
+            out.play(p);
+        }
+        self.dropped.push(d);
+    }
+
+    fn block_at(&self, pos: BlockPos) -> BlockStateId {
+        self.chunks.get(&(pos.x >> 4, pos.z >> 4)).map_or(BlockStateId(0), |c| c.get(pos.x & 15, pos.y, pos.z & 15))
+    }
+
+    fn solid(&self, state: BlockStateId) -> Solid {
+        self.data.given.blocks.get(state.0 as usize).copied().unwrap_or_default()
+    }
+
+    /// The held stack's enchantments, by name.
+    fn enchantments(&self, slot: usize) -> Vec<(String, i32)> {
+        let Some(stack) = self.player.slots.get(slot).and_then(Option::as_ref) else { return Vec::new() };
+        match stack.component(horizon_protocol::item::component::ENCHANTMENTS) {
+            Some(horizon_protocol::item::Component::Enchantments(list)) => list.iter().filter_map(|&(id, level)| Some((self.data.enchantments.get(id as usize)?.clone(), level))).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The held tool's speed on a block and whether the block drops anything for it
+    /// (Player.getDestroySpeed, hasCorrectToolForDrops).
+    fn tool_for(&self, state: BlockStateId) -> (f32, bool) {
+        let solid = self.solid(state);
+        let held = self.player.slots[36 + self.player.held].as_ref();
+        let (mut speed, right) = held.and_then(|s| self.data.given.items.get(s.item as usize)).map_or((1.0, false), |i| i.mining(solid.lists));
+        if speed > 1.0
+            && let Some(&(_, k)) = self.enchantments(36 + self.player.held).iter().find(|e| e.0 == "minecraft:efficiency")
+        {
+            speed += (k * k + 1) as f32;
+        }
+        (speed, !solid.requires_tool || right)
+    }
+
+    /// BlockBehaviour.getDestroyProgress: how much of the block a tick breaks.
+    fn progress(&self, state: BlockStateId) -> f32 {
+        let solid = self.solid(state);
+        if solid.hardness < 0.0 {
+            return 0.0;
+        }
+        if solid.hardness == 0.0 {
+            return 1.0;
+        }
+        let (speed, right) = self.tool_for(state);
+        speed / solid.hardness / if right { 30.0 } else { 100.0 }
+    }
+
+    /// ServerPlayerGameMode.destroyBlock in survival: it breaks, drops what its loot table says if
+    /// the tool is right, and the tool wears.
+    fn break_block(&mut self, pos: BlockPos, out: &Out) {
+        let state = self.block_at(pos);
+        let (_, right) = self.tool_for(state);
+        let mut changed = Vec::new();
+        {
+            let mut level = Level { chunks: &mut self.chunks, random: &mut self.random, time: self.time, changed: &mut changed };
+            self.data.behaviours.player_destroy_block(&mut level, &mut self.ticks, pos, false, right, None);
+        }
+        if self.block_at(pos) == state {
+            self.tell_changes(&changed, out);
+            return;
+        }
+        self.player.food.add_exhaustion(0.005);
+        if right && let Some(block) = self.data.registry.state(state).cloned() {
+            let slot = 36 + self.player.held;
+            let tool = self.player.slots[slot].as_ref().and_then(|s| self.data.items.get(s.item as usize)).cloned();
+            let enchantments = self.enchantments(slot);
+            let drops = self.loot(&block, pos, tool.as_deref(), &enchantments, true);
+            for stack in drops {
+                self.drop_item(centre(pos), stack, None, out);
+            }
+        }
+        self.fallen_off(&changed, Some(pos), out);
+        self.tell_changes(&changed, out);
+        // Item.mineBlock: tools wear on all but blocks that break at once.
+        if self.solid(state).hardness != 0.0 {
+            self.wear(36 + self.player.held, out);
+        }
+    }
+
+    /// A block's drops as stacks.
+    fn loot(&mut self, block: &horizon_world::chunk::BlockState, pos: BlockPos, tool: Option<&str>, enchantments: &[(String, i32)], player: bool) -> Vec<Stack> {
+        // Tables look a block up or down (tall plants' halves).
+        let around: Vec<Option<horizon_world::chunk::BlockState>> = (-2..=2).map(|dy| self.data.registry.state(self.block_at(BlockPos::new(pos.x, pos.y + dy, pos.z))).cloned()).collect();
+        let near = |dy: i32| around.get((dy + 2) as usize).cloned().flatten();
+        let breaking = loot::Breaking { block, tool, enchantments, player, near: &near };
+        let mut random = LegacyRandom::new(self.random.next_long());
+        let drops = self.data.loot.drops(&breaking, &mut random);
+        drops.into_iter().filter_map(|(name, count)| Some(Stack::new(*self.data.item_ids.get(&name)?, count))).collect()
+    }
+
+    /// Blocks that went because others did (a torch on a broken block, the other half of a door,
+    /// sugar cane on nothing): Block.updateOrDestroy drops what they drop, as if by nobody.
+    fn fallen_off(&mut self, changed: &[(BlockPos, Option<BlockStateId>)], broken: Option<BlockPos>, out: &Out) {
+        let mut seen = HashSet::new();
+        let mut drops = Vec::new();
+        for &(pos, old) in changed {
+            let Some(old) = old else { continue };
+            if Some(pos) == broken || !seen.insert((pos.x, pos.y, pos.z)) || self.data.air.get(old.0 as usize).copied().unwrap_or(true) {
+                continue;
+            }
+            let Some(block) = self.data.registry.state(old).cloned() else { continue };
+            if matches!(block.name.as_str(), "minecraft:water" | "minecraft:lava" | "minecraft:bubble_column") {
+                continue;
+            }
+            let now = self.block_at(pos);
+            let gone = self.data.air.get(now.0 as usize).copied().unwrap_or(false)
+                || self.data.registry.state(now).is_some_and(|s| s.name == "minecraft:water" || s.name == "minecraft:lava");
+            if gone {
+                drops.extend(self.loot(&block, pos, None, &[], false).into_iter().map(|s| (pos, s)));
+            }
+        }
+        for (pos, stack) in drops {
+            self.drop_item(centre(pos), stack, None, out);
+        }
+    }
+
+    /// ItemStack.hurtAndBreak by one: unbreaking may spare it; worn out, it is gone.
+    fn wear(&mut self, slot: usize, out: &Out) {
+        let Some(stack) = self.player.slots[slot].as_ref() else { return };
+        let lasts = match stack.component(horizon_protocol::item::component::MAX_DAMAGE) {
+            Some(horizon_protocol::item::Component::Int(n)) => *n,
+            _ => self.data.given.items.get(stack.item as usize).map_or(0, |i| i32::from(i.lasts)),
+        };
+        if lasts <= 0 || stack.component(horizon_protocol::item::component::UNBREAKABLE).is_some() {
+            return;
+        }
+        let unbreaking = self.enchantments(slot).iter().find(|e| e.0 == "minecraft:unbreaking").map_or(0, |e| e.1);
+        if unbreaking > 0 && self.random.next_int_bound(unbreaking + 1).unwrap_or(0) > 0 {
+            return;
+        }
+        let Some(stack) = self.player.slots[slot].as_mut() else { return };
+        let worn = stack.damage() + 1;
+        if worn >= lasts {
+            self.player.slots[slot] = None;
+            // EntityEvent 47: the main hand's item broke.
+            out.play(play::Clientbound::EntityEvent(play::EntityEvent { id: ME, event: 47 }));
+        } else {
+            stack.added.retain(|(k, _)| *k != horizon_protocol::item::component::DAMAGE);
+            stack.added.push((horizon_protocol::item::component::DAMAGE, horizon_protocol::item::Component::Int(worn)));
+            stack.wire = Default::default();
+        }
+        self.tell_slots(&[slot], out);
+    }
+
+    /// Player.hurt, as much as there is to it here.
+    fn hurt(&mut self, amount: f32, kind: &str, out: &Out) {
+        if self.creative || self.player.dead || amount <= 0.0 {
+            return;
+        }
+        self.player.health = (self.player.health - amount).max(0.0);
+        self.player.food.add_exhaustion(0.1);
+        let source_type = self.data.damage_types.iter().position(|d| d == kind).unwrap_or(0) as i32;
+        out.play(play::Clientbound::DamageEvent(play::DamageEvent { id: ME, source_type, cause: None, direct: None, position: None }));
+        self.tell_health(out);
+        if self.player.health <= 0.0 {
+            self.die(kind, out);
+        }
+    }
+
+    /// ServerPlayer.die: the death screen, and everything carried left where it happened.
+    fn die(&mut self, kind: &str, out: &Out) {
+        self.player.dead = true;
+        (self.player.breaking, self.player.finishing, self.player.eating) = (None, None, None);
+        let what = match kind {
+            "minecraft:fall" => "death.attack.fall",
+            "minecraft:starve" => "death.attack.starve",
+            "minecraft:out_of_world" => "death.attack.outOfWorld",
+            _ => "death.attack.generic",
+        };
+        let mut message = Compound::new();
+        message.insert(key("translate"), Tag::String(JavaString::from(what)));
+        message.insert(key("with"), Tag::List(vec![Tag::String(JavaString::from(self.name.as_str()))]));
+        out.play(play::Clientbound::PlayerCombatKill(play::PlayerCombatKill { id: ME, message: Tag::Compound(message) }));
+        let at = self.player.pos;
+        let mut all: Vec<Stack> = self.player.slots.iter_mut().filter_map(Option::take).collect();
+        all.extend(self.player.carried.take());
+        for stack in all {
+            self.drop_item(at, stack, Some(false), out);
+        }
+        self.tell_inventory(out);
+    }
+
+    /// ServerboundClientCommand PERFORM_RESPAWN: alive again at the world's spawn.
+    fn respawn(&mut self, out: &Out) {
+        if !self.player.dead {
+            return;
+        }
+        self.player.dead = false;
+        (self.player.health, self.player.food, self.player.fall) = (20.0, FoodData::default(), 0.0);
+        if let Some([x, y, z]) = self.spawn.filter(|s| s[1] != i32::MIN) {
+            self.player.pos = [f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5];
+        }
+        out.play(play::Clientbound::Respawn(play::Respawn { spawn: self.spawn_info(), keep: 0 }));
+        // The game starts its world again: everything is sent again.
+        self.sent.clear();
+        self.center = None;
+        self.batch_out = false;
+        self.teleport_to(self.player.pos, out);
+        self.tell_player(out);
+    }
+
+    /// LivingEntity.completeUsingItem, for food.
+    fn eaten(&mut self, slot: usize, out: &Out) {
+        let Some(stack) = self.player.slots[slot].as_mut() else { return };
+        let Some(&(nutrition, saturation, _, _, left)) = self.data.foods.get(&stack.item) else { return };
+        self.player.food.eat_properties(nutrition, saturation);
+        stack.count -= 1;
+        if stack.count <= 0 {
+            self.player.slots[slot] = left.map(|i| Stack::new(i, 1));
+        } else if let Some(left) = left {
+            let rest = Stack::new(left, 1);
+            let (took, changed) = dropped::add(&mut self.player.slots, self.player.held, &rest, &self.data.given.items);
+            self.tell_slots(&changed, out);
+            if took == 0 {
+                let at = self.player.pos;
+                self.drop_item(at, rest, Some(true), out);
+            }
+        }
+        out.play(play::Clientbound::EntityEvent(play::EntityEvent { id: ME, event: 9 }));
+        self.tell_slots(&[slot], out);
+        self.tell_health(out);
     }
 
     /// A new world's player waits for the ground under the spawn point.
@@ -470,7 +977,7 @@ impl Server {
         }
         ready.sort_by_key(|p| (p.0 - here.0).pow(2) + (p.1 - here.1).pow(2));
         ready.truncate(9);
-        let wire = chunks::Wire { flags: &self.data.flags, light: &self.data.light, block_bits: bits(self.data.registry.len()), biome_bits: bits(self.data.biomes.len()) };
+        let wire = chunks::Wire { flags: &self.data.flags, light: &self.data.given.light, block_bits: bits(self.data.registry.len()), biome_bits: bits(self.data.biomes.len()) };
         out.play(play::Clientbound::ChunkBatchStart(Empty));
         for p in &ready {
             let edges = self.edge_tops(*p);
@@ -510,23 +1017,38 @@ impl Server {
                     self.teleport = None;
                 }
             }
-            S::MovePlayerPos(p) => self.moved(Some([p.x, p.y, p.z]), None),
-            S::MovePlayerPosRot(p) => self.moved(Some([p.x, p.y, p.z]), Some((p.yaw, p.pitch))),
-            S::MovePlayerRot(p) => self.moved(None, Some((p.yaw, p.pitch))),
+            S::MovePlayerPos(p) => self.moved(Some([p.x, p.y, p.z]), None, p.flags & 1 != 0, out),
+            S::MovePlayerPosRot(p) => self.moved(Some([p.x, p.y, p.z]), Some((p.yaw, p.pitch)), p.flags & 1 != 0, out),
+            S::MovePlayerRot(p) => self.moved(None, Some((p.yaw, p.pitch)), p.flags & 1 != 0, out),
+            S::MovePlayerStatus(p) => self.moved(None, None, p.flags & 1 != 0, out),
             S::ChunkBatchReceived(_) => self.batch_out = false,
             S::ClientInformation(p) => self.view = i32::from(p.view_distance).clamp(2, 12),
             S::PlayerInput(p) => self.player.sneaking = p.flags & 32 != 0,
-            S::PlayerAbilities(p) => self.player.flying = p.flags & 2 != 0,
+            S::PlayerAbilities(p) => self.player.flying = self.creative && p.flags & 2 != 0,
             S::SetCarriedItem(p) => {
                 if (0..9).contains(&p.slot) {
                     self.player.held = p.slot as usize;
+                    self.player.eating = None;
                 }
             }
-            S::SetCreativeModeSlot(p) => {
+            S::SetCreativeModeSlot(p) if self.creative => {
                 if let Some(slot) = self.player.slots.get_mut(p.slot as usize) {
                     *slot = p.item.filter(|s| s.count > 0);
                 }
             }
+            // The creative inventory's throwing.
+            S::SetCreativeModeSlot(p) if p.slot < 0 => {
+                let _ = p;
+            }
+            S::PlayerCommand(p) if p.id == ME => match p.action {
+                1 => self.player.sprinting = true,
+                2 => self.player.sprinting = false,
+                _ => {}
+            },
+            S::ClientCommand(p) if p.action == 0 => self.respawn(out),
+            S::UseItem(p) => self.use_item(p, out),
+            S::ContainerClick(p) => self.clicked(p, out),
+            S::ContainerClose(p) if p.container == 0 => self.closed(out),
             S::PickItemFromBlock(p) => self.pick(p, out),
             S::PlayerAction(p) => self.action(p, out),
             S::UseItemOn(p) => self.use_on(p, out),
@@ -534,11 +1056,12 @@ impl Server {
         }
     }
 
-    fn moved(&mut self, pos: Option<[f64; 3]>, look: Option<(f32, f32)>) {
+    fn moved(&mut self, pos: Option<[f64; 3]>, look: Option<(f32, f32)>, on_ground: bool, out: &Out) {
         // Until the client has gone where it was sent, where it says it is counts for nothing.
-        if self.teleport.is_some() {
+        if self.teleport.is_some() || self.teleports == 0 || self.player.dead {
             return;
         }
+        let was = self.player.pos;
         if let Some(pos) = pos
             && pos.iter().all(|v| v.is_finite() && v.abs() < 3.0e7)
         {
@@ -547,6 +1070,46 @@ impl Server {
         if let Some((yaw, pitch)) = look {
             (self.player.yaw, self.player.pitch) = (yaw, pitch);
         }
+        if self.creative {
+            return;
+        }
+        let now = self.player.pos;
+        let (dx, dy, dz) = (now[0] - was[0], now[1] - was[1], now[2] - was[2]);
+        let feet = BlockPos::new(now[0].floor() as i32, now[1].floor() as i32, now[2].floor() as i32);
+        let in_fluid = self.data.flags.get(self.block_at(feet).0 as usize).is_some_and(|f| f.1);
+        // Player.checkMovementStatistics' exhaustion: swimming, sprinting, jumping.
+        let across = (dx * dx + dz * dz).sqrt();
+        if across < 10.0 {
+            if in_fluid {
+                self.player.food.add_exhaustion(0.01 * across as f32);
+            } else if self.player.sprinting && self.player.on_ground {
+                self.player.food.add_exhaustion(0.1 * across as f32);
+            }
+        }
+        if self.player.on_ground && !on_ground && dy > 0.0 {
+            self.player.food.add_exhaustion(if self.player.sprinting { 0.2 } else { 0.05 });
+        }
+        // LivingEntity.checkFallDamage and causeFallDamage.
+        if in_fluid || self.solid(self.block_at(feet)).climbable {
+            self.player.fall = 0.0;
+        } else if on_ground {
+            let fall = std::mem::take(&mut self.player.fall);
+            if fall > 3.0 {
+                let under = BlockPos::new(feet.x, (now[1] - 0.2).floor() as i32, feet.z);
+                let name = self.data.registry.state(self.block_at(under)).map(|s| s.name.clone()).unwrap_or_default();
+                let times = match name.as_str() {
+                    "minecraft:slime_block" if !self.player.sneaking => 0.0,
+                    "minecraft:hay_block" | "minecraft:honey_block" => 0.2,
+                    n if n.ends_with("_bed") => 0.5,
+                    _ => 1.0,
+                };
+                let damage = ((fall - 3.0) * times).ceil() as f32;
+                self.hurt(damage, "minecraft:fall", out);
+            }
+        } else if dy < 0.0 {
+            self.player.fall -= dy;
+        }
+        self.player.on_ground = on_ground;
     }
 
     fn held_item(&self) -> Option<&str> {
@@ -595,8 +1158,47 @@ impl Server {
         }
     }
 
-    /// ServerGamePacketListenerImpl.handlePlayerAction, for creative: a block breaks at once.
+    /// ServerGamePacketListenerImpl.handlePlayerAction: what is in hand, and breaking blocks.
     fn action(&mut self, p: play::PlayerAction, out: &Out) {
+        if self.player.dead {
+            return;
+        }
+        match p.action {
+            // Drop the stack in hand, or one of it.
+            4 | 5 => {
+                let slot = 36 + self.player.held;
+                let Some(stack) = self.player.slots[slot].as_mut() else { return };
+                let thrown = if p.action == 4 || stack.count <= 1 {
+                    self.player.slots[slot].take()
+                } else {
+                    stack.count -= 1;
+                    Some(Stack { count: 1, ..stack.clone() })
+                };
+                self.player.eating = None;
+                self.tell_slots(&[slot], out);
+                if let Some(stack) = thrown {
+                    let at = self.player.pos;
+                    self.drop_item(at, stack, Some(true), out);
+                }
+                return;
+            }
+            6 => {
+                self.player.eating = None;
+                return;
+            }
+            // The hands swap.
+            7 => {
+                self.player.slots.swap(36 + self.player.held, 45);
+                self.player.eating = None;
+                self.tell_slots(&[36 + self.player.held, 45], out);
+                return;
+            }
+            _ => {}
+        }
+        if !self.creative {
+            self.survival_action(p, out);
+            return;
+        }
         if p.action != 0 {
             return;
         }
@@ -608,10 +1210,147 @@ impl Server {
             let mut level = Level { chunks: &mut self.chunks, random: &mut self.random, time: self.time, changed: &mut changed };
             self.data.behaviours.player_destroy_block(&mut level, &mut self.ticks, pos, true, true, None);
         } else {
-            changed.push(pos);
+            changed.push((pos, None));
         }
+        self.fallen_off(&changed, Some(pos), out);
         self.tell_changes(&changed, out);
         out.play(play::Clientbound::BlockChangedAck(play::BlockChangedAck { sequence: p.sequence }));
+    }
+
+    /// ServerPlayerGameMode.handleBlockBreakAction, in survival: started, let go of, or done.
+    fn survival_action(&mut self, p: play::PlayerAction, out: &Out) {
+        let pos = BlockPos::new(p.pos[0], p.pos[1], p.pos[2]);
+        let state = self.block_at(pos);
+        let near = (0..3).all(|i| (f64::from(p.pos[i]) + 0.5 - self.player.pos[i] - if i == 1 { 1.5 } else { 0.0 }).abs() < 7.0);
+        let mut broke = false;
+        match p.action {
+            0 if near => {
+                self.player.finishing = None;
+                if self.progress(state) >= 1.0 {
+                    self.break_block(pos, out);
+                    broke = true;
+                } else {
+                    self.player.breaking = Some((pos, self.time, state));
+                }
+            }
+            2 => self.player.breaking = None,
+            3 => {
+                if let Some((at, start, was)) = self.player.breaking.take()
+                    && at == pos
+                    && was == state
+                {
+                    // As vanilla: most of the way is near enough, else it finishes when it would have.
+                    if self.progress(state) * (self.time - start + 1) as f32 >= 0.7 {
+                        self.break_block(pos, out);
+                        broke = true;
+                    } else {
+                        self.player.finishing = Some((pos, start, state));
+                    }
+                }
+            }
+            _ => {}
+        }
+        if !broke {
+            self.tell_changes(&[(pos, None)], out);
+        }
+        out.play(play::Clientbound::BlockChangedAck(play::BlockChangedAck { sequence: p.sequence }));
+    }
+
+    /// ServerGamePacketListenerImpl.handleUseItem, for food: eating starts, and takes its time.
+    fn use_item(&mut self, p: play::UseItem, out: &Out) {
+        out.play(play::Clientbound::BlockChangedAck(play::BlockChangedAck { sequence: p.sequence }));
+        if self.creative || self.player.dead {
+            return;
+        }
+        let slot = if p.hand == 0 { 36 + self.player.held } else { 45 };
+        let Some(stack) = self.player.slots[slot].as_ref() else { return };
+        if let Some(&(_, _, always, ticks, _)) = self.data.foods.get(&stack.item)
+            && (always || self.player.food.needs_food())
+        {
+            self.player.eating = Some((slot, ticks.max(1)));
+        }
+    }
+
+    /// AbstractContainerMenu.clicked on the inventory, worked out here as the game does (both use
+    /// `clicks.rs`); if the game thinks otherwise, it is told everything again.
+    fn clicked(&mut self, p: play::ContainerClick, out: &Out) {
+        if p.container != 0 || self.player.dead {
+            return;
+        }
+        if self.creative {
+            // The creative inventory sends slots whole; a click is only told back.
+            return;
+        }
+        use crate::clicks::{Clicks, Input, OUTSIDE};
+        let input = match (p.input, p.button) {
+            (0, b) => Some(Input::Pickup { half: b == 1 }),
+            (1, _) => Some(Input::QuickMove),
+            (2, b) if (0..9).contains(&b) || b == 40 => Some(Input::Swap(b as usize)),
+            (4, b) => Some(Input::Throw { all: b == 1 }),
+            (6, _) => Some(Input::PickupAll),
+            _ => None,
+        };
+        let before: Vec<Option<Stack>> = self.player.slots.clone();
+        let carried_before = self.player.carried.clone();
+        let mut done = false;
+        if let Some(input) = input {
+            let mut slots: Vec<crate::screen::Slot> = self.player.slots.iter().map(|s| s.clone().map(Arc::new)).collect();
+            let mut carried: crate::screen::Slot = self.player.carried.clone().map(Arc::new);
+            let first = crate::screen::Kind::Own.layout().2.len();
+            let items = self.data.given.items.clone();
+            let mut c = Clicks { kind: crate::screen::Kind::Own, first, slots: &mut slots, carried: &mut carried, items: &items, chosen: -1, shut: 0, changed: Vec::new(), heard: None };
+            done = c.click(i32::from(p.slot), input, false);
+            if done {
+                self.player.slots = slots.into_iter().map(|s| s.map(|s| (*s).clone())).collect();
+                self.player.carried = carried.map(|s| (*s).clone());
+            }
+        }
+        if done {
+            // What went out into the world.
+            let at = self.player.pos;
+            if i32::from(p.slot) == OUTSIDE {
+                if let Some(c) = carried_before {
+                    let left = self.player.carried.as_ref().map_or(0, |s| s.count);
+                    self.drop_item(at, Stack { count: c.count - left, ..c }, Some(true), out);
+                }
+            } else if p.input == 4
+                && let Some(Some(was)) = before.get(p.slot as usize)
+            {
+                let left = self.player.slots[p.slot as usize].as_ref().map_or(0, |s| s.count);
+                self.drop_item(at, Stack { count: was.count - left, ..was.clone() }, Some(true), out);
+            }
+        }
+        // Does the game see it so?
+        let hashed = |s: &Option<Stack>| s.as_ref().map(horizon_protocol::item::Hashed::of);
+        let agrees = done
+            && p.changed.iter().all(|(i, h)| self.player.slots.get(*i as usize).is_some_and(|s| hashed(s) == *h))
+            && hashed(&self.player.carried) == p.carried
+            && (0..SLOTS).all(|i| before[i] == self.player.slots[i] || p.changed.iter().any(|c| c.0 as usize == i));
+        if !agrees {
+            self.tell_inventory(out);
+        }
+    }
+
+    /// InventoryMenu.removed: what is in the crafting grid and on the pointer goes back to the
+    /// inventory, or to the ground.
+    fn closed(&mut self, out: &Out) {
+        if self.creative {
+            return;
+        }
+        let mut back: Vec<Stack> = (1..5).filter_map(|i| self.player.slots[i].take()).collect();
+        back.extend(self.player.carried.take());
+        let mut changed: Vec<usize> = (1..5).collect();
+        for stack in back {
+            let (took, slots) = dropped::add(&mut self.player.slots, self.player.held, &stack, &self.data.given.items);
+            changed.extend(slots);
+            if took < stack.count {
+                let at = self.player.pos;
+                self.drop_item(at, Stack { count: stack.count - took, ..stack }, Some(true), out);
+            }
+        }
+        changed.sort_unstable();
+        changed.dedup();
+        self.tell_slots(&changed, out);
     }
 
     /// ServerPlayerGameMode.useItemOn: the block first unless sneaking with something in hand,
@@ -622,6 +1361,11 @@ impl Server {
         let hit = Vec3 { x: f64::from(p.pos[0]) + f64::from(p.cursor[0]), y: f64::from(p.pos[1]) + f64::from(p.cursor[1]), z: f64::from(p.pos[2]) + f64::from(p.cursor[2]) };
         let item = if p.hand == 0 { self.held_item().map(String::from) } else { None };
         let mut changed = Vec::new();
+        let mut placed = false;
+        if self.player.dead {
+            out.play(play::Clientbound::BlockChangedAck(play::BlockChangedAck { sequence: p.sequence }));
+            return;
+        }
         {
             let mut level = Level { chunks: &mut self.chunks, random: &mut self.random, time: self.time, changed: &mut changed };
             let b = &self.data.behaviours;
@@ -633,20 +1377,31 @@ impl Server {
             }
             if !done && let Some(item) = item {
                 let ctx = PlaceContext { clicked_pos: pos, face, hit, inside: p.inside, yaw: self.player.yaw, pitch: self.player.pitch, sneaking: self.player.sneaking, item, can_use_game_master_blocks: false };
-                b.place_block(&mut level, &mut self.ticks, &ctx);
+                placed = matches!(b.place_block(&mut level, &mut self.ticks, &ctx), horizon_world::level::PlaceOutcome::Placed { .. });
             }
         }
+        // BlockItem.place: one of them is used up.
+        if placed && !self.creative {
+            let slot = 36 + self.player.held;
+            if let Some(stack) = self.player.slots[slot].as_mut() {
+                stack.count -= 1;
+                if stack.count <= 0 {
+                    self.player.slots[slot] = None;
+                }
+            }
+            self.tell_slots(&[slot], out);
+        }
         // What the client guessed is set right either way.
-        changed.push(pos);
+        changed.push((pos, None));
         let n = face.normal();
-        changed.push(BlockPos::new(pos.x + n[0], pos.y + n[1], pos.z + n[2]));
+        changed.push((BlockPos::new(pos.x + n[0], pos.y + n[1], pos.z + n[2]), None));
         self.tell_changes(&changed, out);
         out.play(play::Clientbound::BlockChangedAck(play::BlockChangedAck { sequence: p.sequence }));
     }
 
-    fn tell_changes(&mut self, changed: &[BlockPos], out: &Out) {
+    fn tell_changes(&mut self, changed: &[(BlockPos, Option<BlockStateId>)], out: &Out) {
         let mut told = HashSet::new();
-        for pos in changed {
+        for (pos, _) in changed {
             if !told.insert((pos.x, pos.y, pos.z)) {
                 continue;
             }
@@ -703,12 +1458,74 @@ fn new_seed() -> i64 {
     i64::from_be_bytes(b)
 }
 
-/// The world as Horizon's block rules see it.
+/// The world as Horizon's block rules see it. What changes is kept, with what was there (none:
+/// only to be told again).
 struct Level<'a> {
     chunks: &'a mut HashMap<(i32, i32), Column>,
     random: &'a mut LegacyRandom,
     time: i64,
-    changed: &'a mut Vec<BlockPos>,
+    changed: &'a mut Vec<(BlockPos, Option<BlockStateId>)>,
+}
+
+/// The middle of a block.
+fn centre(pos: BlockPos) -> [f64; 3] {
+    [f64::from(pos.x) + 0.5, f64::from(pos.y) + 0.5, f64::from(pos.z) + 0.5]
+}
+
+/// The world as items lying about see it.
+struct Ground<'a> {
+    chunks: &'a HashMap<(i32, i32), Column>,
+    data: &'a Data,
+}
+
+impl Ground<'_> {
+    fn state(&self, [x, y, z]: [i32; 3]) -> Option<BlockStateId> {
+        self.chunks.get(&(x >> 4, z >> 4)).map(|c| c.get(x & 15, y, z & 15))
+    }
+}
+
+impl dropped::Ground for Ground<'_> {
+    fn top(&self, at: [i32; 3]) -> f32 {
+        // Unloaded: as if solid, so nothing falls out of the world.
+        self.state(at).map_or(1.0, |s| self.data.given.blocks.get(s.0 as usize).map_or(0.0, |b| b.top))
+    }
+    fn wet(&self, at: [i32; 3]) -> bool {
+        self.state(at).is_some_and(|s| self.data.flags.get(s.0 as usize).is_some_and(|f| f.1))
+    }
+}
+
+/// FoodData's hooks: the player's health, at normal difficulty with natural regeneration on.
+struct Hunger {
+    health: f32,
+    starved: bool,
+}
+
+impl FoodWorld for Hunger {
+    type Error = ();
+    type Level = ();
+    fn level(&mut self, _: &mut FoodData) -> Result<(), ()> {
+        Ok(())
+    }
+    fn difficulty(&mut self, _: (), _: &mut FoodData) -> Result<Difficulty, ()> {
+        Ok(Difficulty::Normal)
+    }
+    fn natural_regeneration(&mut self, _: (), _: &mut FoodData) -> Result<bool, ()> {
+        Ok(true)
+    }
+    fn is_hurt(&mut self, _: &mut FoodData) -> Result<bool, ()> {
+        Ok(self.health > 0.0 && self.health < 20.0)
+    }
+    fn heal(&mut self, _: &mut FoodData, amount: f32) -> Result<(), ()> {
+        self.health = (self.health + amount).min(20.0);
+        Ok(())
+    }
+    fn health(&mut self, _: &mut FoodData) -> Result<f32, ()> {
+        Ok(self.health)
+    }
+    fn hurt_starvation(&mut self, _: (), _: &mut FoodData, _: f32) -> Result<(), ()> {
+        self.starved = true;
+        Ok(())
+    }
 }
 
 impl level::BlockEntityNeighbors for Level<'_> {}
@@ -719,7 +1536,7 @@ impl LevelAccess for Level<'_> {
     }
     fn set_raw(&mut self, pos: BlockPos, state: BlockStateId) -> Option<BlockStateId> {
         let old = self.chunks.get_mut(&(pos.x >> 4, pos.z >> 4))?.set(pos.x & 15, pos.y, pos.z & 15, state)?;
-        self.changed.push(pos);
+        self.changed.push((pos, Some(old)));
         Some(old)
     }
     fn is_loaded(&self, pos: BlockPos) -> bool {
@@ -775,6 +1592,28 @@ fn read_player(p: &Tag, player: &mut Player, items: &[String]) {
     if let Some(Tag::Byte(f)) = p.get("abilities").and_then(|a| a.get("flying")) {
         player.flying = *f != 0;
     }
+    if let Some(Tag::Float(h)) = p.get("Health") {
+        player.health = f32::from_bits(*h).clamp(0.0, 20.0);
+    }
+    if let Some(Tag::Int(f)) = p.get("foodLevel") {
+        player.food.food = (*f).clamp(0, 20);
+    }
+    let float = |name: &str| match p.get(name) {
+        Some(Tag::Float(v)) => Some(f32::from_bits(*v)),
+        _ => None,
+    };
+    if let Some(v) = float("foodSaturationLevel") {
+        player.food.saturation = v.clamp(0.0, 20.0);
+    }
+    if let Some(v) = float("foodExhaustionLevel") {
+        player.food.exhaustion = v.clamp(0.0, 40.0);
+    }
+    if let Some(Tag::Int(t)) = p.get("foodTickTimer") {
+        player.food.timer = *t;
+    }
+    if let Some(Tag::Double(f)) = p.get("fall_distance") {
+        player.fall = f64::from_bits(*f).clamp(0.0, 1.0e4);
+    }
     if let Some(Tag::List(list)) = p.get("Inventory") {
         for s in list {
             let (Some(Tag::Byte(slot)), Some(Tag::String(id))) = (s.get("Slot"), s.get("id")) else { continue };
@@ -803,10 +1642,17 @@ fn write_level(path: &Path, s: &Server) -> Result<(), String> {
     player.insert(key("Pos"), list(s.player.pos.iter().map(|v| Tag::Double(v.to_bits())).collect()));
     player.insert(key("Rotation"), list(vec![Tag::Float(s.player.yaw.to_bits()), Tag::Float(s.player.pitch.to_bits())]));
     player.insert(key("Dimension"), Tag::String(key("minecraft:overworld")));
-    player.insert(key("playerGameType"), Tag::Int(1));
+    player.insert(key("playerGameType"), Tag::Int(if s.creative { 1 } else { 0 }));
+    player.insert(key("Health"), Tag::Float(s.player.health.to_bits()));
+    player.insert(key("foodLevel"), Tag::Int(s.player.food.food));
+    player.insert(key("foodSaturationLevel"), Tag::Float(s.player.food.saturation.to_bits()));
+    player.insert(key("foodExhaustionLevel"), Tag::Float(s.player.food.exhaustion.to_bits()));
+    player.insert(key("foodTickTimer"), Tag::Int(s.player.food.timer));
+    player.insert(key("fall_distance"), Tag::Double(s.player.fall.to_bits()));
     player.insert(key("SelectedItemSlot"), Tag::Int(s.player.held as i32));
     let mut abilities = Compound::new();
-    for (name, on) in [("flying", s.player.flying), ("mayfly", true), ("instabuild", true), ("invulnerable", true), ("mayBuild", true)] {
+    let c = s.creative;
+    for (name, on) in [("flying", s.player.flying), ("mayfly", c), ("instabuild", c), ("invulnerable", c), ("mayBuild", true)] {
         abilities.insert(key(name), Tag::Byte(i8::from(on)));
     }
     abilities.insert(key("flySpeed"), Tag::Float(0.05f32.to_bits()));
@@ -836,7 +1682,7 @@ fn write_level(path: &Path, s: &Server) -> Result<(), String> {
     let mut data = Compound::new();
     data.insert(key("DataVersion"), Tag::Int(horizon_world::DATA_VERSION));
     data.insert(key("LevelName"), Tag::String(key(&s.folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())));
-    data.insert(key("GameType"), Tag::Int(1));
+    data.insert(key("GameType"), Tag::Int(if s.creative { 1 } else { 0 }));
     data.insert(key("Time"), Tag::Long(s.time));
     data.insert(key("DayTime"), Tag::Long(s.time));
     data.insert(key("LastPlayed"), Tag::Long(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)));

@@ -418,6 +418,19 @@ fn main() {
     let mut fixtures = fixtures::Fixtures::default();
     let fetched_skins = skins::start();
     let light: Arc<Vec<(u8, u8)>> = Arc::new(blocks.physics.iter().map(|p| (p.emission, p.dampening)).collect());
+    // What single player's server needs to know of the blocks and items.
+    let given = Arc::new(server::Given {
+        light: light.clone(),
+        items: uses.clone(),
+        blocks: (0..blocks.physics.len())
+            .map(|i| {
+                let p = &blocks.physics[i];
+                let top = blocks.collision(i as u16).iter().map(|b| b[4] as f32).fold(0.0, f32::max);
+                server::Solid { hardness: p.hardness, requires_tool: p.requires_tool, lists: p.lists, top, climbable: p.climbable }
+            })
+            .collect(),
+        item_entity: entity_types.iter().position(|t| t.name == "item").unwrap_or(0) as i32,
+    });
     let kinds = models.looks.iter().map(|l| l.kind as u8).collect();
     let world = Arc::new(RwLock::new(world::World::new(kinds, light.to_vec())));
     particles.few = config.particles;
@@ -885,11 +898,11 @@ fn main() {
                     let (host, port) = server.split();
                     net = join(&config, net::Target::Server(host, port));
                 }
-                Some(Wish::Play) => {
+                Some(Wish::Play(creative)) => {
                     front.alone = true;
                     front.show(Page::Connecting);
                     left = false;
-                    net = join(&config, net::Target::World("world".into(), light.clone()));
+                    net = join(&config, net::Target::World("world".into(), given.clone(), creative));
                 }
                 Some(Wish::Resume) => menu_open = false,
                 Some(Wish::Type(prompt, text, most, what)) => typing = Some((keyboard::Keyboard::new(prompt, &text, most), what)),
@@ -1380,7 +1393,7 @@ fn main() {
             if seconds.is_multiple_of(5) && playing {
                 let meshes = || chunks.iter().flat_map(|(_, sections)| sections.iter().flatten());
                 say!(
-                    "{frames} fps ({work:.1} ms of work a frame), at {:.0} {:.0} {:.0}; drawing {} sections, {} K vertices; keeping {} ({} MiB); {} MiB free",
+                    "{frames} fps ({work:.1} ms of work a frame), at {:.0} {:.0} {:.0}; drawing {} sections, {} K vertices; keeping {} ({} MiB); {} MiB free, {} MiB in small pieces",
                     camera.eye[0],
                     camera.eye[1],
                     camera.eye[2],
@@ -1389,6 +1402,7 @@ fn main() {
                     meshes().count(),
                     (meshes().map(Mesh::len).sum::<usize>() * size_of::<terrain::Vertex>()) >> 20,
                     heap::left() >> 20,
+                    heap::pieces() >> 20,
                 );
             }
             if seconds.is_multiple_of(5) && playing {
