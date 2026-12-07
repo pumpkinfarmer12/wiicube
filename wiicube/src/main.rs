@@ -813,7 +813,7 @@ fn main() {
             }
             match wish {
                 None | Some(dialog::Wish::Clicked) => {}
-                Some(dialog::Wish::Command(c)) => game.command(c),
+                Some(dialog::Wish::Command(c)) => game.clicked(c),
                 Some(dialog::Wish::Custom(id, payload)) => game.answer(id, payload),
                 Some(dialog::Wish::Type(prompt, text, most)) => typing = Some((keyboard::Keyboard::new(&prompt, &text, most), Typing::Dialog)),
                 Some(dialog::Wish::Leave) => {
@@ -846,7 +846,7 @@ fn main() {
                 Some(book::Wish::Click(c)) => {
                     let closes = matches!(c, dialog::Click::Command(_));
                     match sheets.press(c) {
-                        Some(dialog::Wish::Command(c)) => game.command(c),
+                        Some(dialog::Wish::Command(c)) => game.clicked(c),
                         Some(dialog::Wish::Custom(id, payload)) => game.answer(id, payload),
                         _ => {}
                     }

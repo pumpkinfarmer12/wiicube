@@ -472,14 +472,16 @@ fn read_keys(v: &Value) -> Option<Keys> {
 
 /// What the file is sealed with: made from the console's serial number, so that a card (or a copy of
 /// the folder) that goes elsewhere takes nobody's account along. Somebody who wants in badly and has
-/// the console's number gets in: it is a drawer's lock, not a safe's.
-fn key() -> [u8; 32] {
+/// the console's number gets in: it is a drawer's lock, not a safe's. None when the number can't be
+/// read: a key made of nothing but this program would lock nothing, so then nothing is kept.
+fn key() -> Option<[u8; 32]> {
     use cafe_sys::coreinit::{ios, mcp};
     let mut settings = std::mem::MaybeUninit::<Aligned>::zeroed();
     #[repr(C, align(64))]
     struct Aligned(mcp::SysProdSettings, [u8; 64]);
     let mut h = Sha256::new();
     h.update(b"horizon-wiiu account");
+    let mut read = false;
     unsafe {
         let handle = mcp::open();
         if handle != ios::Handle(-1) {
@@ -488,6 +490,7 @@ fn key() -> [u8; 32] {
                 let s = &raw const (*s).0;
                 h.update((&raw const (*s).code_id).cast::<[u8; 8]>().read());
                 h.update((&raw const (*s).serial_id).cast::<[u8; 12]>().read());
+                read = true;
             }
             mcp::close(handle);
         }
@@ -496,7 +499,7 @@ fn key() -> [u8; 32] {
     for _ in 0..20_000 {
         k = Sha256::digest(k).into();
     }
-    k
+    read.then_some(k)
 }
 
 fn save(me: &Account) {
@@ -505,7 +508,11 @@ fn save(me: &Account) {
     if horizon_protocol::crypto::random_bytes(&mut nonce).is_err() {
         return;
     }
-    let Ok(sealed) = ChaCha20Poly1305::new(&key().into()).encrypt(Nonce::from_slice(&nonce), plain.as_bytes()) else { return };
+    let Some(key) = key() else {
+        crate::say!("couldn't read the console's serial number: the sign-in isn't kept");
+        return;
+    };
+    let Ok(sealed) = ChaCha20Poly1305::new(&key.into()).encrypt(Nonce::from_slice(&nonce), plain.as_bytes()) else { return };
     let path = format!("{}/{FILE}", sys::FOLDER);
     let part = format!("{path}.part");
     let all = [&nonce[..], &sealed].concat();
@@ -521,7 +528,8 @@ fn load() -> Option<Account> {
     let path = format!("{}/{FILE}", sys::FOLDER);
     // The console may have gone out between taking the old one away and putting the new one there.
     let all = fs::read(&path).or_else(|_| fs::read(format!("{path}.part"))).ok()?;
-    let plain = all.split_at_checked(12).and_then(|(n, sealed)| ChaCha20Poly1305::new(&key().into()).decrypt(Nonce::from_slice(n), sealed).ok());
+    let key = key()?;
+    let plain = all.split_at_checked(12).and_then(|(n, sealed)| ChaCha20Poly1305::new(&key.into()).decrypt(Nonce::from_slice(n), sealed).ok());
     let Some(plain) = plain else {
         crate::say!("the kept sign-in isn't this console's");
         return None;

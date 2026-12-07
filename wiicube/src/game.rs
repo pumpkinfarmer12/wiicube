@@ -1716,6 +1716,11 @@ impl Game {
         self.talk(Word::Command(command));
     }
 
+    /// A command something clicked asked for, not one the player typed.
+    pub fn clicked(&self, command: String) {
+        self.talk(Word::Clicked(command));
+    }
+
     fn talk(&self, word: Word) {
         if let Some(t) = &self.talk {
             let _ = t.send(word);

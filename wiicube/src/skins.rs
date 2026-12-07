@@ -198,7 +198,12 @@ fn want(textures: &str) -> Option<(Option<(u16, bool)>, Option<u8>)> {
     let textures = &v["textures"];
     let mut asked = ASK.get()?.lock().ok()?;
     let a = &mut *asked;
-    let path = |name: &str| Some(textures[name]["url"].as_str()?.split_once("://")?.1.strip_prefix(HOST)?.to_string());
+    // Only a plain path on Mojang's host: whatever else a server writes there goes nowhere, and
+    // nothing of it gets into the request.
+    let path = |name: &str| {
+        let p = textures[name]["url"].as_str()?.split_once("://")?.1.strip_prefix(HOST)?;
+        (p.starts_with('/') && p.len() < 200 && p.bytes().all(|b| b.is_ascii_alphanumeric() || b"/-_.".contains(&b))).then(|| p.to_string())
+    };
     let skin = path("SKIN").and_then(|p| match a.skins.get(&p) {
         Some(n) => Some(*n),
         None if a.paths.len() < HEARD => {

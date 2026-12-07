@@ -16,6 +16,9 @@ use crate::{secure, sys};
 pub enum Word {
     Say(String),
     Command(String),
+    /// A command a click asked for (a book, a sign, a dialog): never signed, so that no server can
+    /// make the player sign a message they didn't type (ClientPacketListener.sendUnattendedCommand).
+    Clicked(String),
     /// Somebody's message: what it was signed with, and those its sender had seen.
     Heard(Option<Vec<u8>>, Vec<(i32, Option<Vec<u8>>)>),
     Deleted((i32, Option<Vec<u8>>)),
@@ -99,6 +102,13 @@ impl Talk {
                 let seen = self.seen.update();
                 let arguments = signed.into_iter().filter_map(|(name, text)| Some((name, self.sign(&text, timestamp, salt, &seen.last_seen)?))).collect();
                 net::send(&self.outbox, &Serverbound::ChatCommandSigned(play::ChatCommandSigned { command, timestamp, salt, arguments, last_seen: seen.update }));
+            }
+            Word::Clicked(command) => {
+                if self.commands.as_ref().is_some_and(|c| !arguments(c, &command).is_empty()) {
+                    crate::say!("a click asked for a command that needs signing: not sent");
+                    return;
+                }
+                net::send(&self.outbox, &Serverbound::ChatCommand(play::ChatCommand { command }));
             }
             Word::Heard(signed, seen) => {
                 let Some(s) = signed.as_deref().and_then(signature) else { return };

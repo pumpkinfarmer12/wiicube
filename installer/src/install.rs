@@ -280,7 +280,9 @@ fn download_server(to: &Path, report: &dyn Report) -> Result<(), String> {
     let response = ureq::get(&url).call().map_err(|e| failed(&e))?;
     let size: usize = response.header("Content-Length").and_then(|s| s.parse().ok()).unwrap_or(0);
     let mut reader = response.into_reader();
-    let mut bytes = Vec::with_capacity(size);
+    // It is about 60 MB: what says it is far more isn't it.
+    const MOST: usize = 256 << 20;
+    let mut bytes = Vec::with_capacity(size.min(MOST));
     let mut buffer = [0u8; 64 * 1024];
     loop {
         let n = reader.read(&mut buffer).map_err(|e| failed(&e))?;
@@ -288,6 +290,9 @@ fn download_server(to: &Path, report: &dyn Report) -> Result<(), String> {
             break;
         }
         bytes.extend_from_slice(&buffer[..n]);
+        if bytes.len() > MOST {
+            return Err(failed(&"it is far bigger than it should be"));
+        }
         if size > 0 {
             report.progress(0.05 * bytes.len() as f32 / size as f32);
         }

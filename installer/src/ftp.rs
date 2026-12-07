@@ -57,20 +57,29 @@ impl Ftp {
         self.command(&format!("CWD {SD}")).is_ok_and(|(code, _)| code == 250)
     }
 
-    /// One reply, all its lines.
+    /// A line of a reply. Anything answers on port 21 while we look for Wii Us: none gets to send
+    /// more than a few KB a line.
+    fn line(&mut self, into: &mut String) -> io::Result<usize> {
+        (&mut self.reader).take(4096).read_line(into)
+    }
+
+    /// One reply, all its lines (at most a few hundred).
     fn reply(&mut self) -> io::Result<(u32, String)> {
         let mut line = String::new();
-        if self.reader.read_line(&mut line)? == 0 {
+        if self.line(&mut line)? == 0 {
             return Err(bad("the Wii U closed the connection".into()));
         }
         let code: u32 = line.get(..3).and_then(|c| c.parse().ok()).ok_or_else(|| bad(format!("odd reply: {}", line.trim())))?;
         // "123-" goes on until "123 ".
         if line.as_bytes().get(3) == Some(&b'-') {
             let end = format!("{code} ");
-            loop {
+            for lines in 0.. {
                 let mut more = String::new();
-                if self.reader.read_line(&mut more)? == 0 || more.starts_with(&end) {
+                if self.line(&mut more)? == 0 || more.starts_with(&end) {
                     break;
+                }
+                if lines > 500 {
+                    return Err(bad("too long a reply".into()));
                 }
             }
         }
@@ -157,7 +166,7 @@ impl Ftp {
             return if code == 550 { Ok(Vec::new()) } else { Err(bad(format!("couldn't list {dir} ({code} {text})"))) };
         }
         let mut body = String::new();
-        data.read_to_string(&mut body)?;
+        (&mut data).take(16 << 20).read_to_string(&mut body)?;
         drop(data);
         self.expect_reply(&[226, 250])?;
         Ok(body
@@ -165,7 +174,9 @@ impl Ftp {
             .filter_map(|line| {
                 let (facts, name) = line.split_once(' ')?;
                 let kind = facts.split(';').find_map(|f| f.to_ascii_lowercase().strip_prefix("type=").map(str::to_string))?;
-                (kind == "file" || kind == "dir").then(|| (name.to_string(), kind == "dir"))
+                // Never "." or "..", or a name with a slash: deleting a folder stays inside it.
+                let plain = !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', '\r', '\n']);
+                (plain && (kind == "file" || kind == "dir")).then(|| (name.to_string(), kind == "dir"))
             })
             .collect())
     }
