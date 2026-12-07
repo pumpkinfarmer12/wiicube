@@ -179,7 +179,7 @@ run)
     [ ! -f "$PACKS/$f" ] || cmp -s "$PACKS/$f" "$CARD/$f" || cp "$PACKS/$f" "$CARD/" || exit 1
   done
   # Single player's world data.
-  [ ! -d "$PACKS/world" ] || cmp -s "$PACKS/world/behaviours.bin" "$CARD/world/behaviours.bin" \
+  [ ! -d "$PACKS/world" ] || diff -rq "$PACKS/world" "$CARD/world" >/dev/null 2>&1 \
     || { rm -rf "$CARD/world" && cp -R "$PACKS/world" "$CARD/"; } || exit 1
   [ -f "$CARD/config.txt" ] || cp "$W/wiicube/src/config.txt" "$CARD/"
   # Cemu 2.6's recompiler gets some of our code wrong (comparisons made of carries), so things

@@ -128,6 +128,71 @@ pub fn make(resources: &Path, out: &Path) {
     fs::write(out.join("items.txt"), items.join("\n")).expect("write items.txt");
     loot(&data, &out.join("loot.txt"));
     foods(resources, &out.join("foods.txt"));
+    recipes(&data, &out.join("recipes.txt"));
+}
+
+/// The crafting recipes, a line each, tab between fields, tags opened up and patterns shrunk:
+/// `shaped W H result count cell...` (a cell is `-` or its items with commas between), or
+/// `shapeless result count ingredient...`. Not those whose result has components, nor the special,
+/// dye and transmute ones.
+fn recipes(data: &Path, to: &Path) {
+    let mut names = Vec::new();
+    walk(&data.join("recipe"), "", &mut names);
+    names.sort();
+    let ingredient = |v: &Value| -> String {
+        let listed: Vec<String> = match v {
+            Value::String(s) => vec![s.clone()],
+            Value::Array(a) => a.iter().filter_map(|x| x.as_str().map(String::from)).collect(),
+            _ => Vec::new(),
+        };
+        let mut out = Vec::new();
+        for item in listed {
+            match item.strip_prefix('#') {
+                Some(tag) => item_tag(data, tag.trim_start_matches("minecraft:"), &mut out, &mut HashSet::new()),
+                None if !out.contains(&item) => out.push(item),
+                None => {}
+            }
+        }
+        out.join(",")
+    };
+    let mut text = String::new();
+    for name in names {
+        let Some(r) = fs::read(data.join("recipe").join(format!("{name}.json"))).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()) else { continue };
+        let result = &r["result"];
+        let (Some(id), None) = (result["id"].as_str(), result.get("components")) else { continue };
+        let count = result["count"].as_i64().unwrap_or(1);
+        match r["type"].as_str().unwrap_or_default() {
+            "minecraft:crafting_shaped" => {
+                let rows: Vec<Vec<char>> = r["pattern"].as_array().into_iter().flatten().filter_map(|l| l.as_str()).map(|l| l.chars().collect()).collect();
+                // ShapedRecipePattern.shrink: the blank rows and columns at the edges go.
+                let used = |c: &char| *c != ' ';
+                let width = rows.iter().map(Vec::len).max().unwrap_or(0);
+                let (Some(top), Some(bottom)) = (rows.iter().position(|r| r.iter().any(used)), rows.iter().rposition(|r| r.iter().any(used))) else { continue };
+                let column = |x: usize| rows.iter().any(|r| r.get(x).is_some_and(used));
+                let (Some(left), Some(right)) = ((0..width).find(|&x| column(x)), (0..width).rev().find(|&x| column(x))) else { continue };
+                let mut cells = Vec::new();
+                for row in &rows[top..=bottom] {
+                    for x in left..=right {
+                        let c = row.get(x).copied().unwrap_or(' ');
+                        cells.push(if c == ' ' { "-".to_string() } else { ingredient(&r["key"][c.to_string()]) });
+                    }
+                }
+                if cells.iter().any(String::is_empty) {
+                    continue;
+                }
+                text.push_str(&format!("shaped\t{}\t{}\t{id}\t{count}\t{}\n", right - left + 1, bottom - top + 1, cells.join("\t")));
+            }
+            "minecraft:crafting_shapeless" => {
+                let parts: Vec<String> = r["ingredients"].as_array().into_iter().flatten().map(ingredient).collect();
+                if parts.is_empty() || parts.iter().any(String::is_empty) {
+                    continue;
+                }
+                text.push_str(&format!("shapeless\t{id}\t{count}\t{}\n", parts.join("\t")));
+            }
+            _ => {}
+        }
+    }
+    fs::write(to, text).expect("write recipes.txt");
 }
 
 /// The blocks' loot tables, one a line, made simpler to read on the console: a condition that names

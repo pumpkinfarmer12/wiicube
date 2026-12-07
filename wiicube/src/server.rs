@@ -8,12 +8,14 @@
 //!
 //! So far: a world to play in creative or survival, saved as it goes. Survival has breaking with
 //! the right tool, what blocks drop, items on the ground to pick up and throw, health, hunger,
-//! eating, falling, dying and living again. Not yet: crafting, mobs, block entities (chests keep
-//! nothing), drowning, burning, random ticks, the other dimensions, commands and chat.
+//! eating, falling, dying and living again, and crafting in the inventory and at a crafting table.
+//! Not yet: mobs, block entities (chests keep nothing, furnaces don't open), drowning, burning,
+//! random ticks, the other dimensions, commands and chat.
 
 mod chunks;
 mod dropped;
 mod loot;
+mod recipes;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -107,6 +109,9 @@ pub fn start(folder: String, me: (String, u128), view: i8, given: Arc<Given>, cr
             drop(_work);
             let result = server.run(&inbox, &out);
             let _work = sys::work();
+            // What is in a crafting grid goes back to the inventory, as on leaving a Java world.
+            server.closed(TABLE, &out);
+            server.closed(0, &out);
             server.save_all(true);
             println!("single player: stopped ({})", result.err().unwrap_or_else(|| "left".into()));
             if let Ok(mut k) = KEPT.lock() {
@@ -155,6 +160,7 @@ struct Data {
     /// Nutrition, saturation, whether it is eaten when full, ticks, what is left after.
     foods: HashMap<i32, (i32, f32, bool, i32, Option<i32>)>,
     loot: loot::Tables,
+    recipes: recipes::Recipes,
     given: Arc<Given>,
 }
 
@@ -211,7 +217,11 @@ impl Data {
         if loot.is_empty() {
             println!("single player: no loot.txt in the world data: blocks drop nothing (make the packs again)");
         }
-        Ok(Data { registry, flags, behaviours, generator, config, items, item_ids, biomes, overworld, air, damage_types, enchantments, foods, loot, given })
+        let recipes = recipes::Recipes::load(&dir.join("recipes.txt"), &item_ids);
+        if recipes.len() == 0 {
+            println!("single player: no recipes.txt in the world data: nothing can be crafted (make the packs again)");
+        }
+        Ok(Data { registry, flags, behaviours, generator, config, items, item_ids, biomes, overworld, air, damage_types, enchantments, foods, loot, recipes, given })
     }
 }
 
@@ -248,10 +258,14 @@ struct Player {
     eating: Option<(usize, i32)>,
     /// What the game was last told of health and food.
     told: (f32, i32, f32),
+    /// A crafting table's menu, when one is open: its result, then its grid.
+    table: Option<Vec<Option<Stack>>>,
 }
 
 const SLOTS: usize = 46;
 const ME: i32 = 1;
+/// The id of a crafting table's menu (the player's own is 0).
+const TABLE: i32 = 1;
 
 struct Server {
     data: Data,
@@ -308,6 +322,7 @@ impl Server {
             breaking: None,
             finishing: None,
             eating: None,
+            table: None,
             told: (-1.0, -1, -1.0),
         };
         let mut spawn = None;
@@ -846,6 +861,10 @@ impl Server {
         let at = self.player.pos;
         let mut all: Vec<Stack> = self.player.slots.iter_mut().filter_map(Option::take).collect();
         all.extend(self.player.carried.take());
+        if let Some(table) = self.player.table.take() {
+            all.extend(table.into_iter().skip(1).flatten());
+            out.play(play::Clientbound::ContainerClose(play::ContainerClose { container: TABLE }));
+        }
         for stack in all {
             self.drop_item(at, stack, Some(false), out);
         }
@@ -1048,7 +1067,7 @@ impl Server {
             S::ClientCommand(p) if p.action == 0 => self.respawn(out),
             S::UseItem(p) => self.use_item(p, out),
             S::ContainerClick(p) => self.clicked(p, out),
-            S::ContainerClose(p) if p.container == 0 => self.closed(out),
+            S::ContainerClose(p) if p.container == 0 || p.container == TABLE => self.closed(p.container, out),
             S::PickItemFromBlock(p) => self.pick(p, out),
             S::PlayerAction(p) => self.action(p, out),
             S::UseItemOn(p) => self.use_on(p, out),
@@ -1273,15 +1292,45 @@ impl Server {
 
     /// AbstractContainerMenu.clicked on the inventory, worked out here as the game does (both use
     /// `clicks.rs`); if the game thinks otherwise, it is told everything again.
-    fn clicked(&mut self, p: play::ContainerClick, out: &Out) {
-        if p.container != 0 || self.player.dead {
-            return;
+    /// The slots of a menu as the game numbers them: the player's own (0), or a crafting table's
+    /// (its result and grid, then the inventory and the hotbar).
+    fn menu_slots(&self, container: i32) -> Option<Vec<Option<Stack>>> {
+        match (container, &self.player.table) {
+            (0, _) => Some(self.player.slots.clone()),
+            (TABLE, Some(table)) => Some(table.iter().cloned().chain(self.player.slots[9..45].iter().cloned()).collect()),
+            _ => None,
         }
-        if self.creative {
+    }
+
+    fn set_menu_slots(&mut self, container: i32, view: Vec<Option<Stack>>) {
+        if container == 0 {
+            self.player.slots = view;
+        } else if let Some(table) = &mut self.player.table {
+            table.clone_from_slice(&view[..10]);
+            self.player.slots[9..45].clone_from_slice(&view[10..46]);
+        }
+    }
+
+    fn tell_menu(&mut self, container: i32, out: &Out) {
+        if container == 0 {
+            return self.tell_inventory(out);
+        }
+        let Some(items) = self.menu_slots(container) else { return };
+        self.player.state = (self.player.state + 1) & 32767;
+        out.play(play::Clientbound::ContainerSetContent(play::ContainerSetContent { container, state: self.player.state, items, carried: self.player.carried.clone() }));
+    }
+
+    /// ServerboundContainerClick, in the player's own menu or a crafting table's.
+    fn clicked(&mut self, p: play::ContainerClick, out: &Out) {
+        if self.player.dead || (p.container == 0 && self.creative) {
             // The creative inventory sends slots whole; a click is only told back.
             return;
         }
+        let Some(before) = self.menu_slots(p.container) else { return };
         use crate::clicks::{Clicks, Input, OUTSIDE};
+        use crate::screen::Kind;
+        let kind = if p.container == 0 { Kind::Own } else { Kind::Crafting };
+        let first = kind.layout().2.len();
         let input = match (p.input, p.button) {
             (0, b) => Some(Input::Pickup { half: b == 1 }),
             (1, _) => Some(Input::QuickMove),
@@ -1290,25 +1339,39 @@ impl Server {
             (6, _) => Some(Input::PickupAll),
             _ => None,
         };
-        let before: Vec<Option<Stack>> = self.player.slots.clone();
         let carried_before = self.player.carried.clone();
+        let slot = i32::from(p.slot);
+        let mut view = before.clone();
         let mut done = false;
-        if let Some(input) = input {
-            let mut slots: Vec<crate::screen::Slot> = self.player.slots.iter().map(|s| s.clone().map(Arc::new)).collect();
+        let wide = if kind == Kind::Own { 2 } else { 3 };
+        if slot == 0 && matches!(input, Some(Input::QuickMove)) {
+            self.craft_all(&mut view, wide, first);
+            done = true;
+        } else if kind == Kind::Crafting && matches!(input, Some(Input::QuickMove)) && slot > 0 && (slot as usize) < view.len() {
+            quick_crafting(&mut view, slot as usize, &self.data.given.items);
+            done = true;
+        } else if let Some(input) = input {
+            let mut slots: Vec<crate::screen::Slot> = view.iter().map(|s| s.clone().map(Arc::new)).collect();
             let mut carried: crate::screen::Slot = self.player.carried.clone().map(Arc::new);
-            let first = crate::screen::Kind::Own.layout().2.len();
             let items = self.data.given.items.clone();
-            let mut c = Clicks { kind: crate::screen::Kind::Own, first, slots: &mut slots, carried: &mut carried, items: &items, chosen: -1, shut: 0, changed: Vec::new(), heard: None };
-            done = c.click(i32::from(p.slot), input, false);
+            let mut c = Clicks { kind, first, slots: &mut slots, carried: &mut carried, items: &items, chosen: -1, shut: 0, changed: Vec::new(), heard: None };
+            done = c.click(slot, input, false);
             if done {
-                self.player.slots = slots.into_iter().map(|s| s.map(|s| (*s).clone())).collect();
+                view = slots.into_iter().map(|s| s.map(|s| (*s).clone())).collect();
                 self.player.carried = carried.map(|s| (*s).clone());
+                // Something taken out of the result: what made it is used.
+                let had = before[0].as_ref().map_or(0, |s| s.count);
+                if slot == 0 && had > 0 && view[0].as_ref().map_or(0, |s| s.count) < had {
+                    self.use_grid(&mut view, wide, out);
+                }
             }
         }
         if done {
+            view[0] = self.crafted(&view, wide);
+            self.set_menu_slots(p.container, view);
             // What went out into the world.
             let at = self.player.pos;
-            if i32::from(p.slot) == OUTSIDE {
+            if slot == OUTSIDE {
                 if let Some(c) = carried_before {
                     let left = self.player.carried.as_ref().map_or(0, |s| s.count);
                     self.drop_item(at, Stack { count: c.count - left, ..c }, Some(true), out);
@@ -1316,30 +1379,99 @@ impl Server {
             } else if p.input == 4
                 && let Some(Some(was)) = before.get(p.slot as usize)
             {
-                let left = self.player.slots[p.slot as usize].as_ref().map_or(0, |s| s.count);
+                let now = self.menu_slots(p.container).unwrap_or_default();
+                let left = now.get(p.slot as usize).and_then(Option::as_ref).map_or(0, |s| s.count);
                 self.drop_item(at, Stack { count: was.count - left, ..was.clone() }, Some(true), out);
             }
         }
         // Does the game see it so?
+        let now = self.menu_slots(p.container).unwrap_or_default();
         let hashed = |s: &Option<Stack>| s.as_ref().map(horizon_protocol::item::Hashed::of);
         let agrees = done
-            && p.changed.iter().all(|(i, h)| self.player.slots.get(*i as usize).is_some_and(|s| hashed(s) == *h))
+            && p.changed.iter().all(|(i, h)| now.get(*i as usize).is_some_and(|s| hashed(s) == *h))
             && hashed(&self.player.carried) == p.carried
-            && (0..SLOTS).all(|i| before[i] == self.player.slots[i] || p.changed.iter().any(|c| c.0 as usize == i));
+            && (0..now.len()).all(|i| before.get(i) == now.get(i) || p.changed.iter().any(|c| c.0 as usize == i));
         if !agrees {
-            self.tell_inventory(out);
+            self.tell_menu(p.container, out);
         }
     }
 
-    /// InventoryMenu.removed: what is in the crafting grid and on the pointer goes back to the
-    /// inventory, or to the ground.
-    fn closed(&mut self, out: &Out) {
-        if self.creative {
-            return;
+    /// CraftingMenu.slotChangedCraftingGrid: what a menu's grid makes (a grid of 4 is the
+    /// player's own, of 9 a crafting table's).
+    fn crafted(&self, view: &[Option<Stack>], wide: usize) -> Option<Stack> {
+        let grid: Vec<Option<i32>> = view[1..1 + wide * wide].iter().map(|s| s.as_ref().map(|s| s.item)).collect();
+        self.data.recipes.result(&grid, wide).map(|(item, count)| Stack::new(item, count))
+    }
+
+    /// ResultSlot.onTake: one of each thing in the grid is used, and what it leaves stays.
+    fn use_grid(&mut self, view: &mut [Option<Stack>], wide: usize, out: &Out) {
+        for i in 1..1 + wide * wide {
+            let Some(s) = view[i].as_mut() else { continue };
+            let left = self.data.items.get(s.item as usize).and_then(|n| recipes::remainder(n)).and_then(|n| self.data.item_ids.get(n).copied());
+            s.count -= 1;
+            if s.count <= 0 {
+                view[i] = left.map(|l| Stack::new(l, 1));
+            } else if let Some(l) = left {
+                let stack = Stack::new(l, 1);
+                let (took, changed) = dropped::add(&mut self.player.slots, self.player.held, &stack, &self.data.given.items);
+                self.tell_slots(&changed, out);
+                if took == 0 {
+                    let at = self.player.pos;
+                    self.drop_item(at, stack, Some(true), out);
+                }
+            }
         }
-        let mut back: Vec<Stack> = (1..5).filter_map(|i| self.player.slots[i].take()).collect();
-        back.extend(self.player.carried.take());
-        let mut changed: Vec<usize> = (1..5).collect();
+    }
+
+    /// Shift on the result: crafted and moved to the inventory again and again, while what comes
+    /// out is the same and all of it fits (CraftingMenu.quickMoveStack, then doClick's repeat).
+    fn craft_all(&mut self, view: &mut Vec<Option<Stack>>, wide: usize, first: usize) {
+        let Some(made) = self.crafted(view, wide) else { return };
+        let items = self.data.given.items.clone();
+        for _ in 0..64 {
+            let Some(now) = self.crafted(view, wide) else { break };
+            if !dropped::same(&now, &made) {
+                break;
+            }
+            let mut tried = view.clone();
+            if move_to(&mut tried, now, (first..first + 36).rev(), &items) > 0 {
+                break;
+            }
+            *view = tried;
+            self.use_grid_quiet(view, wide);
+        }
+    }
+
+    /// use_grid without telling: for crafting many at once, told after.
+    fn use_grid_quiet(&mut self, view: &mut [Option<Stack>], wide: usize) {
+        for i in 1..1 + wide * wide {
+            let Some(s) = view[i].as_mut() else { continue };
+            let left = self.data.items.get(s.item as usize).and_then(|n| recipes::remainder(n)).and_then(|n| self.data.item_ids.get(n).copied());
+            s.count -= 1;
+            if s.count <= 0 {
+                view[i] = left.map(|l| Stack::new(l, 1));
+            }
+        }
+    }
+
+    /// InventoryMenu.removed and CraftingMenu.removed: what is in the grid and on the pointer goes
+    /// back to the inventory, or to the ground.
+    fn closed(&mut self, container: i32, out: &Out) {
+        let mut back: Vec<Stack> = Vec::new();
+        let mut changed: Vec<usize> = Vec::new();
+        if container == TABLE {
+            match self.player.table.take() {
+                Some(table) => back.extend(table.into_iter().skip(1).flatten()),
+                None => return,
+            }
+        } else if !self.creative {
+            back.extend((1..5).filter_map(|i| self.player.slots[i].take()));
+            self.player.slots[0] = None;
+            changed.extend(0..5);
+        }
+        if !self.creative || container == TABLE {
+            back.extend(self.player.carried.take());
+        }
         for stack in back {
             let (took, slots) = dropped::add(&mut self.player.slots, self.player.held, &stack, &self.data.given.items);
             changed.extend(slots);
@@ -1351,6 +1483,19 @@ impl Server {
         changed.sort_unstable();
         changed.dedup();
         self.tell_slots(&changed, out);
+    }
+
+    /// CraftingTableBlock.useWithoutItem: its menu opens.
+    fn open_table(&mut self, out: &Out) {
+        if self.player.table.is_some() {
+            self.closed(TABLE, out);
+        }
+        self.player.table = Some(vec![None; 10]);
+        let mut title = Compound::new();
+        title.insert(key("translate"), Tag::String(JavaString::from("container.crafting")));
+        // The menu type's number: minecraft:crafting.
+        out.play(play::Clientbound::OpenScreen(play::OpenScreen { container: TABLE, menu: 12, title: Tag::Compound(title) }));
+        self.tell_menu(TABLE, out);
     }
 
     /// ServerPlayerGameMode.useItemOn: the block first unless sneaking with something in hand,
@@ -1366,7 +1511,11 @@ impl Server {
             out.play(play::Clientbound::BlockChangedAck(play::BlockChangedAck { sequence: p.sequence }));
             return;
         }
-        {
+        // The one block with a menu here so far.
+        let table = !(self.player.sneaking && item.is_some()) && self.data.registry.state(self.block_at(pos)).is_some_and(|s| s.name == "minecraft:crafting_table");
+        if table {
+            self.open_table(out);
+        } else {
             let mut level = Level { chunks: &mut self.chunks, random: &mut self.random, time: self.time, changed: &mut changed };
             let b = &self.data.behaviours;
             let mut done = false;
@@ -1713,4 +1862,58 @@ fn write_level(path: &Path, s: &Server) -> Result<(), String> {
     // As vanilla does: the old one is kept until the new one is whole.
     let _ = std::fs::rename(path, path.with_extension("dat_old"));
     std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+}
+
+/// AbstractContainerMenu.moveItemStackTo: into stacks like it first, then into the first empty
+/// slot, in the order given. How many are left.
+fn move_to(view: &mut [Option<Stack>], mut stack: Stack, order: impl Iterator<Item = usize> + Clone, items: &[crate::pack::Item]) -> i32 {
+    let most = crate::clicks::most(items, &stack);
+    for i in order.clone() {
+        if stack.count == 0 {
+            break;
+        }
+        if let Some(s) = &mut view[i]
+            && dropped::same(s, &stack)
+            && s.count < most
+        {
+            let n = stack.count.min(most - s.count);
+            s.count += n;
+            stack.count -= n;
+        }
+    }
+    if stack.count > 0
+        && let Some(i) = order.into_iter().find(|&i| view[i].is_none())
+    {
+        let n = stack.count.min(most);
+        view[i] = Some(Stack { count: n, ..stack.clone() });
+        stack.count -= n;
+    }
+    stack.count
+}
+
+/// CraftingMenu.quickMoveStack for all but the result: the grid to the inventory; the inventory to
+/// the grid, or else between the inventory and the hotbar. Again while some moves.
+fn quick_crafting(view: &mut [Option<Stack>], i: usize, items: &[crate::pack::Item]) {
+    for _ in 0..4 {
+        let Some(stack) = view[i].take() else { return };
+        let count = stack.count;
+        let left = match i {
+            1..10 => move_to(view, stack.clone(), 10..46, items),
+            10..46 => {
+                let left = move_to(view, stack.clone(), 1..10, items);
+                if left < count {
+                    left
+                } else if i < 37 {
+                    move_to(view, stack.clone(), 37..46, items)
+                } else {
+                    move_to(view, stack.clone(), 10..37, items)
+                }
+            }
+            _ => count,
+        };
+        view[i] = (left > 0).then(|| Stack { count: left, ..stack });
+        if left == 0 || left == count {
+            return;
+        }
+    }
 }
