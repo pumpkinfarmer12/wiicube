@@ -8,9 +8,9 @@
 //!
 //! So far: a world to play in creative or survival, saved as it goes. Survival has breaking with
 //! the right tool, what blocks drop, items on the ground to pick up and throw, health, hunger,
-//! eating, falling, dying and living again, and crafting in the inventory and at a crafting table.
-//! Not yet: mobs, block entities (chests keep nothing, furnaces don't open), drowning, burning,
-//! random ticks, the other dimensions, commands and chat.
+//! eating, falling, dying and living again, crafting in the inventory and at a crafting table, and
+//! chests (single and large). Not yet: mobs, other block entities (furnaces don't open), drowning,
+//! burning, random ticks, the other dimensions, commands and chat.
 
 mod chunks;
 mod dropped;
@@ -110,7 +110,7 @@ pub fn start(folder: String, me: (String, u128), view: i8, given: Arc<Given>, cr
             let result = server.run(&inbox, &out);
             let _work = sys::work();
             // What is in a crafting grid goes back to the inventory, as on leaving a Java world.
-            server.closed(TABLE, &out);
+            server.close_menu(&out);
             server.closed(0, &out);
             server.save_all(true);
             println!("single player: stopped ({})", result.err().unwrap_or_else(|| "left".into()));
@@ -258,16 +258,32 @@ struct Player {
     eating: Option<(usize, i32)>,
     /// What the game was last told of health and food.
     told: (f32, i32, f32),
-    /// A crafting table's menu, when one is open: its result, then its grid.
-    table: Option<Vec<Option<Stack>>>,
-    /// Where that table is.
-    table_at: BlockPos,
+    /// The menu open over a block, if one is.
+    menu: Option<Open>,
+    /// The last menu's number (AbstractContainerMenu's containerCounter).
+    menus: i32,
 }
 
 const SLOTS: usize = 46;
 const ME: i32 = 1;
-/// The id of a crafting table's menu (the player's own is 0).
-const TABLE: i32 = 1;
+/// A menu open over a block: a crafting table's or a chest's.
+struct Open {
+    id: i32,
+    kind: crate::screen::Kind,
+    /// Its own slots: a crafting table's result and grid, or what is in the chest.
+    items: Vec<Option<Stack>>,
+    /// The blocks it is of (a large chest's two, the first one's slots first) and their name.
+    at: Vec<BlockPos>,
+    block: String,
+}
+
+/// The block entities that hold items, with how many.
+fn holds(block: &str) -> Option<usize> {
+    match block {
+        "minecraft:chest" | "minecraft:trapped_chest" | "minecraft:barrel" => Some(27),
+        _ => None,
+    }
+}
 
 struct Server {
     data: Data,
@@ -324,8 +340,8 @@ impl Server {
             breaking: None,
             finishing: None,
             eating: None,
-            table: None,
-            table_at: BlockPos::new(0, 0, 0),
+            menu: None,
+            menus: 0,
             told: (-1.0, -1, -1.0),
         };
         let mut spawn = None;
@@ -561,7 +577,7 @@ impl Server {
         if self.joined && self.teleport.is_none() {
             self.tick_player(out);
             self.tick_dropped(out);
-            self.tick_table(out);
+            self.tick_menu(out);
         }
         if self.time % 20 == 0 {
             out.play(play::Clientbound::SetTime(play::SetTime { game_time: self.time, clocks: Vec::new() }));
@@ -865,9 +881,12 @@ impl Server {
         let at = self.player.pos;
         let mut all: Vec<Stack> = self.player.slots.iter_mut().filter_map(Option::take).collect();
         all.extend(self.player.carried.take());
-        if let Some(table) = self.player.table.take() {
-            all.extend(table.into_iter().skip(1).flatten());
-            out.play(play::Clientbound::ContainerClose(play::ContainerClose { container: TABLE }));
+        if let Some(id) = self.player.menu.as_ref().map(|m| m.id) {
+            if self.player.menu.as_ref().is_some_and(|m| m.kind == crate::screen::Kind::Crafting) {
+                all.extend(self.player.menu.as_mut().into_iter().flat_map(|m| m.items.drain(1..)).flatten());
+            }
+            self.close_menu(out);
+            out.play(play::Clientbound::ContainerClose(play::ContainerClose { container: id }));
         }
         for stack in all {
             self.drop_item(at, stack, Some(false), out);
@@ -1071,7 +1090,8 @@ impl Server {
             S::ClientCommand(p) if p.action == 0 => self.respawn(out),
             S::UseItem(p) => self.use_item(p, out),
             S::ContainerClick(p) => self.clicked(p, out),
-            S::ContainerClose(p) if p.container == 0 || p.container == TABLE => self.closed(p.container, out),
+            S::ContainerClose(p) if p.container == 0 => self.closed(0, out),
+            S::ContainerClose(p) if self.player.menu.as_ref().is_some_and(|m| m.id == p.container) => self.close_menu(out),
             S::PickItemFromBlock(p) => self.pick(p, out),
             S::PlayerAction(p) => self.action(p, out),
             S::UseItemOn(p) => self.use_on(p, out),
@@ -1294,14 +1314,12 @@ impl Server {
         }
     }
 
-    /// AbstractContainerMenu.clicked on the inventory, worked out here as the game does (both use
-    /// `clicks.rs`); if the game thinks otherwise, it is told everything again.
-    /// The slots of a menu as the game numbers them: the player's own (0), or a crafting table's
-    /// (its result and grid, then the inventory and the hotbar).
+    /// The slots of a menu as the game numbers them: the player's own (0), or the open one's (its
+    /// own, then the inventory and the hotbar).
     fn menu_slots(&self, container: i32) -> Option<Vec<Option<Stack>>> {
-        match (container, &self.player.table) {
-            (0, _) => Some(self.player.slots.clone()),
-            (TABLE, Some(table)) => Some(table.iter().cloned().chain(self.player.slots[9..45].iter().cloned()).collect()),
+        match &self.player.menu {
+            _ if container == 0 => Some(self.player.slots.clone()),
+            Some(m) if m.id == container => Some(m.items.iter().cloned().chain(self.player.slots[9..45].iter().cloned()).collect()),
             _ => None,
         }
     }
@@ -1309,9 +1327,29 @@ impl Server {
     fn set_menu_slots(&mut self, container: i32, view: Vec<Option<Stack>>) {
         if container == 0 {
             self.player.slots = view;
-        } else if let Some(table) = &mut self.player.table {
-            table.clone_from_slice(&view[..10]);
-            self.player.slots[9..45].clone_from_slice(&view[10..46]);
+        } else if let Some(m) = &mut self.player.menu {
+            let n = m.items.len();
+            m.items.clone_from_slice(&view[..n]);
+            self.player.slots[9..45].clone_from_slice(&view[n..n + 36]);
+            self.keep_menu();
+        }
+    }
+
+    /// What is in an open chest goes into its block entities at once, so it is saved with them.
+    fn keep_menu(&mut self) {
+        let Some(m) = &self.player.menu else { return };
+        if m.kind == crate::screen::Kind::Crafting {
+            return;
+        }
+        for (k, pos) in m.at.iter().enumerate() {
+            let part = &m.items[k * 27..(k + 1) * 27];
+            let tag = items_tag(part, &self.data.items);
+            if let Some(column) = self.chunks.get_mut(&(pos.x >> 4, pos.z >> 4))
+                && let Some(e) = column.entities.get_mut(&(pos.x, pos.y, pos.z))
+            {
+                e.insert(key("Items"), tag);
+                column.dirty = true;
+            }
         }
     }
 
@@ -1324,7 +1362,8 @@ impl Server {
         out.play(play::Clientbound::ContainerSetContent(play::ContainerSetContent { container, state: self.player.state, items, carried: self.player.carried.clone() }));
     }
 
-    /// ServerboundContainerClick, in the player's own menu or a crafting table's.
+    /// ServerboundContainerClick, in the player's own menu or the open one. Worked out here as the
+    /// game does (both use `clicks.rs`); if the game thinks otherwise, it is told everything again.
     fn clicked(&mut self, p: play::ContainerClick, out: &Out) {
         if self.player.dead || (p.container == 0 && self.creative) {
             // The creative inventory sends slots whole; a click is only told back.
@@ -1333,7 +1372,8 @@ impl Server {
         let Some(before) = self.menu_slots(p.container) else { return };
         use crate::clicks::{Clicks, Input, OUTSIDE};
         use crate::screen::Kind;
-        let kind = if p.container == 0 { Kind::Own } else { Kind::Crafting };
+        let kind = if p.container == 0 { Kind::Own } else { self.player.menu.as_ref().map_or(Kind::Own, |m| m.kind) };
+        let crafts = matches!(kind, Kind::Own | Kind::Crafting);
         let first = kind.layout().2.len();
         let input = match (p.input, p.button) {
             (0, b) => Some(Input::Pickup { half: b == 1 }),
@@ -1348,7 +1388,7 @@ impl Server {
         let mut view = before.clone();
         let mut done = false;
         let wide = if kind == Kind::Own { 2 } else { 3 };
-        if slot == 0 && matches!(input, Some(Input::QuickMove)) {
+        if crafts && slot == 0 && matches!(input, Some(Input::QuickMove)) {
             self.craft_all(&mut view, wide, first);
             done = true;
         } else if kind == Kind::Crafting && matches!(input, Some(Input::QuickMove)) && slot > 0 && (slot as usize) < view.len() {
@@ -1365,13 +1405,15 @@ impl Server {
                 self.player.carried = carried.map(|s| (*s).clone());
                 // Something taken out of the result: what made it is used.
                 let had = before[0].as_ref().map_or(0, |s| s.count);
-                if slot == 0 && had > 0 && view[0].as_ref().map_or(0, |s| s.count) < had {
+                if crafts && slot == 0 && had > 0 && view[0].as_ref().map_or(0, |s| s.count) < had {
                     self.use_grid(&mut view, wide, out);
                 }
             }
         }
         if done {
-            view[0] = self.crafted(&view, wide);
+            if crafts {
+                view[0] = self.crafted(&view, wide);
+            }
             self.set_menu_slots(p.container, view);
             // What went out into the world.
             let at = self.player.pos;
@@ -1458,24 +1500,22 @@ impl Server {
         }
     }
 
-    /// InventoryMenu.removed and CraftingMenu.removed: what is in the grid and on the pointer goes
-    /// back to the inventory, or to the ground.
+    /// InventoryMenu.removed: what is in the crafting grid and on the pointer goes back to the
+    /// inventory, or to the ground.
     fn closed(&mut self, container: i32, out: &Out) {
         let mut back: Vec<Stack> = Vec::new();
         let mut changed: Vec<usize> = Vec::new();
-        if container == TABLE {
-            match self.player.table.take() {
-                Some(table) => back.extend(table.into_iter().skip(1).flatten()),
-                None => return,
-            }
-        } else if !self.creative {
+        if container == 0 && !self.creative {
             back.extend((1..5).filter_map(|i| self.player.slots[i].take()));
             self.player.slots[0] = None;
             changed.extend(0..5);
-        }
-        if !self.creative || container == TABLE {
             back.extend(self.player.carried.take());
         }
+        self.give_back(back, changed, out);
+    }
+
+    /// Into the inventory, or else onto the ground; then the game is told the slots.
+    fn give_back(&mut self, back: Vec<Stack>, mut changed: Vec<usize>, out: &Out) {
         for stack in back {
             let (took, slots) = dropped::add(&mut self.player.slots, self.player.held, &stack, &self.data.given.items);
             changed.extend(slots);
@@ -1489,34 +1529,151 @@ impl Server {
         self.tell_slots(&changed, out);
     }
 
-    /// CraftingMenu.stillValid: the table's menu closes once the table is gone or more than 8 blocks
-    /// away.
-    fn tick_table(&mut self, out: &Out) {
-        if self.player.table.is_none() {
-            return;
+    /// AbstractContainerMenu.removed for the open menu: a crafting table's grid goes back, a
+    /// chest is shut.
+    fn close_menu(&mut self, out: &Out) {
+        let Some(mut m) = self.player.menu.take() else { return };
+        let mut back: Vec<Stack> = self.player.carried.take().into_iter().collect();
+        if m.kind == crate::screen::Kind::Crafting {
+            back.extend(m.items.drain(1..).flatten());
+        } else {
+            self.player.menu = Some(m);
+            self.keep_menu();
+            let m = self.player.menu.take().unwrap();
+            self.chest_heard(&m, false, out);
         }
-        let at = self.player.table_at;
-        let there = self.data.registry.state(self.block_at(at)).is_some_and(|s| s.name == "minecraft:crafting_table");
+        self.give_back(back, Vec::new(), out);
+    }
+
+    /// stillValid: the menu closes once its block is gone or more than 8 blocks away.
+    fn tick_menu(&mut self, out: &Out) {
+        let Some(m) = &self.player.menu else { return };
+        let (id, at, block) = (m.id, m.at[0], m.block.clone());
+        let there = m.at.iter().all(|&pos| self.data.registry.state(self.block_at(pos)).is_some_and(|s| s.name == block));
         let p = self.player.pos;
         let far = (0..3).map(|i| p[i] - (f64::from([at.x, at.y, at.z][i]) + 0.5)).map(|d| d * d).sum::<f64>() > 64.0;
         if !there || far {
-            self.closed(TABLE, out);
-            out.play(play::Clientbound::ContainerClose(play::ContainerClose { container: TABLE }));
+            self.close_menu(out);
+            out.play(play::Clientbound::ContainerClose(play::ContainerClose { container: id }));
         }
     }
 
-    /// CraftingTableBlock.useWithoutItem: its menu opens.
-    fn open_table(&mut self, at: BlockPos, out: &Out) {
-        if self.player.table.is_some() {
-            self.closed(TABLE, out);
+    /// A menu over a block opens: `title` is translated, `menu` the menu type's number.
+    fn open_menu(&mut self, kind: crate::screen::Kind, menu: i32, title: &str, items: Vec<Option<Stack>>, at: Vec<BlockPos>, block: &str, out: &Out) {
+        if let Some(id) = self.player.menu.as_ref().map(|m| m.id) {
+            self.close_menu(out);
+            out.play(play::Clientbound::ContainerClose(play::ContainerClose { container: id }));
         }
-        self.player.table = Some(vec![None; 10]);
-        self.player.table_at = at;
-        let mut title = Compound::new();
-        title.insert(key("translate"), Tag::String(JavaString::from("container.crafting")));
-        // The menu type's number: minecraft:crafting.
-        out.play(play::Clientbound::OpenScreen(play::OpenScreen { container: TABLE, menu: 12, title: Tag::Compound(title) }));
-        self.tell_menu(TABLE, out);
+        self.player.menus = self.player.menus % 100 + 1;
+        let id = self.player.menus;
+        self.player.menu = Some(Open { id, kind, items, at, block: block.to_string() });
+        let mut text = Compound::new();
+        text.insert(key("translate"), Tag::String(JavaString::from(title)));
+        out.play(play::Clientbound::OpenScreen(play::OpenScreen { container: id, menu, title: Tag::Compound(text) }));
+        self.tell_menu(id, out);
+    }
+
+    /// CraftingTableBlock.useWithoutItem.
+    fn open_table(&mut self, at: BlockPos, out: &Out) {
+        // minecraft:crafting.
+        self.open_menu(crate::screen::Kind::Crafting, 12, "container.crafting", vec![None; 10], vec![at], "minecraft:crafting_table", out);
+    }
+
+    /// ChestBlock and BarrelBlock.useWithoutItem: a chest, with the one beside it if they are a
+    /// large chest (the "right" one's slots first, as ChestBlock.combine has it).
+    fn open_chest(&mut self, pos: BlockPos, block: &horizon_world::chunk::BlockState, out: &Out) {
+        let mut at = vec![pos];
+        if block.name != "minecraft:barrel" {
+            let facing = block.properties.get("facing").map(String::as_str).unwrap_or("north");
+            let clockwise = |f: &str| match f {
+                "north" => [1, 0],
+                "east" => [0, 1],
+                "south" => [-1, 0],
+                _ => [0, -1],
+            };
+            let side = match block.properties.get("type").map(String::as_str) {
+                Some("left") => Some(clockwise(facing)),
+                Some("right") => Some(clockwise(facing).map(|v| -v)),
+                _ => None,
+            };
+            if let Some([dx, dz]) = side {
+                let other = BlockPos::new(pos.x + dx, pos.y, pos.z + dz);
+                if self.data.registry.state(self.block_at(other)).is_some_and(|s| s.name == block.name) {
+                    if block.properties.get("type").map(String::as_str) == Some("right") {
+                        at.push(other);
+                    } else {
+                        at.insert(0, other);
+                    }
+                }
+            }
+        }
+        let mut items = Vec::new();
+        for p in &at {
+            let Some(column) = self.chunks.get_mut(&(p.x >> 4, p.z >> 4)) else { return };
+            let e = column.entities.entry((p.x, p.y, p.z)).or_insert_with(|| {
+                let mut c = Compound::new();
+                c.insert(key("id"), Tag::String(key(&block.name)));
+                c.insert(key("x"), Tag::Int(p.x));
+                c.insert(key("y"), Tag::Int(p.y));
+                c.insert(key("z"), Tag::Int(p.z));
+                c
+            });
+            items.extend(items_from(e.get(&key("Items")), 27, &self.data.item_ids));
+        }
+        let large = at.len() == 2;
+        let title = match block.name.as_str() {
+            "minecraft:barrel" => "container.barrel",
+            _ if large => "container.chestDouble",
+            _ => "container.chest",
+        };
+        // minecraft:generic_9x3 and generic_9x6.
+        let (kind, menu) = if large { (crate::screen::Kind::Rows(6), 5) } else { (crate::screen::Kind::Rows(3), 2) };
+        self.open_menu(kind, menu, title, items, at, &block.name, out);
+        if let Some(m) = self.player.menu.take() {
+            self.chest_heard(&m, true, out);
+            self.player.menu = Some(m);
+        }
+    }
+
+    /// The lid and the sound of a chest opened or shut.
+    fn chest_heard(&self, m: &Open, open: bool, out: &Out) {
+        let barrel = m.block == "minecraft:barrel";
+        for pos in &m.at {
+            if !barrel {
+                out.play(play::Clientbound::BlockEvent(play::BlockEvent { pos: [pos.x, pos.y, pos.z], b0: 1, b1: u8::from(open), block: 0 }));
+            }
+        }
+        let [x, z] = [m.at.iter().map(|p| f64::from(p.x)).sum::<f64>(), m.at.iter().map(|p| f64::from(p.z)).sum::<f64>()].map(|v| v / m.at.len() as f64 + 0.5);
+        let y = f64::from(m.at[0].y) + 0.5;
+        let name = match (barrel, open) {
+            (true, true) => "minecraft:block.barrel.open",
+            (true, false) => "minecraft:block.barrel.close",
+            (false, true) => "minecraft:block.chest.open",
+            (false, false) => "minecraft:block.chest.close",
+        };
+        // Sound sources: 4 is blocks.
+        out.play(play::Clientbound::Sound(play::Sound { sound: (0, Some((name.into(), None))), source: 4, x: (x * 8.0) as i32, y: (y * 8.0) as i32, z: (z * 8.0) as i32, volume: 0.5, pitch: 0.95, seed: 0 }));
+    }
+
+    /// Containers.dropContents: a chest that is gone leaves what was in it.
+    fn emptied(&mut self, changed: &[(BlockPos, Option<BlockStateId>)], out: &Out) {
+        let mut drops = Vec::new();
+        for &(pos, _) in changed {
+            let name = self.data.registry.state(self.block_at(pos)).map(|s| s.name.clone()).unwrap_or_default();
+            let Some(column) = self.chunks.get_mut(&(pos.x >> 4, pos.z >> 4)) else { continue };
+            let k = (pos.x, pos.y, pos.z);
+            let Some(Tag::String(id)) = column.entities.get(&k).and_then(|e| e.get(&key("id"))) else { continue };
+            let id = id.to_string_lossy();
+            if holds(&id).is_none() || id == name {
+                continue;
+            }
+            let e = column.entities.remove(&k).unwrap_or_default();
+            column.dirty = true;
+            drops.extend(items_from(e.get(&key("Items")), 27, &self.data.item_ids).into_iter().flatten().map(|s| (pos, s)));
+        }
+        for (pos, stack) in drops {
+            self.drop_item(centre(pos), stack, None, out);
+        }
     }
 
     /// ServerPlayerGameMode.useItemOn: the block first unless sneaking with something in hand,
@@ -1532,10 +1689,13 @@ impl Server {
             out.play(play::Clientbound::BlockChangedAck(play::BlockChangedAck { sequence: p.sequence }));
             return;
         }
-        // The one block with a menu here so far.
-        let table = !(self.player.sneaking && item.is_some()) && self.data.registry.state(self.block_at(pos)).is_some_and(|s| s.name == "minecraft:crafting_table");
-        if table {
+        // The blocks with menus here so far.
+        let block = self.data.registry.state(self.block_at(pos)).cloned().filter(|_| !(self.player.sneaking && item.is_some()));
+        let name = block.as_ref().map_or("", |b| b.name.as_str());
+        if name == "minecraft:crafting_table" {
             self.open_table(pos, out);
+        } else if let Some(block) = block.as_ref().filter(|b| holds(&b.name).is_some()) {
+            self.open_chest(pos, block, out);
         } else {
             let mut level = Level { chunks: &mut self.chunks, random: &mut self.random, time: self.time, changed: &mut changed };
             let b = &self.data.behaviours;
@@ -1570,6 +1730,7 @@ impl Server {
     }
 
     fn tell_changes(&mut self, changed: &[(BlockPos, Option<BlockStateId>)], out: &Out) {
+        self.emptied(changed, out);
         let mut told = HashSet::new();
         for (pos, _) in changed {
             if !told.insert((pos.x, pos.y, pos.z)) {
@@ -1937,4 +2098,37 @@ fn quick_crafting(view: &mut [Option<Stack>], i: usize, items: &[crate::pack::It
             return;
         }
     }
+}
+
+
+/// A container's `Items`, as vanilla saves them (components aren't kept yet).
+fn items_tag(items: &[Option<Stack>], names: &[String]) -> Tag {
+    let mut list = Vec::new();
+    for (slot, stack) in items.iter().enumerate() {
+        let Some(stack) = stack else { continue };
+        let Some(id) = names.get(stack.item as usize) else { continue };
+        let mut t = Compound::new();
+        t.insert(key("Slot"), Tag::Byte(slot as i8));
+        t.insert(key("id"), Tag::String(key(id)));
+        t.insert(key("count"), Tag::Int(stack.count));
+        list.push(Tag::Compound(t));
+    }
+    Tag::List(list)
+}
+
+fn items_from(tag: Option<&Tag>, n: usize, ids: &HashMap<String, i32>) -> Vec<Option<Stack>> {
+    let mut out = vec![None; n];
+    let Some(Tag::List(list)) = tag else { return out };
+    for t in list {
+        let (Some(Tag::Byte(slot)), Some(Tag::String(id))) = (t.get("Slot"), t.get("id")) else { continue };
+        let count = match t.get("count") {
+            Some(Tag::Int(c)) => *c,
+            Some(Tag::Byte(c)) => i32::from(*c),
+            _ => 1,
+        };
+        if let (Some(&item), Some(place)) = (ids.get(&id.to_string_lossy()), out.get_mut(*slot as u8 as usize)) {
+            *place = Some(Stack::new(item, count.clamp(1, 99)));
+        }
+    }
+    out
 }

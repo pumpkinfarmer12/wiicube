@@ -34,6 +34,8 @@ pub struct Column {
     pub biomes: Vec<[u8; 64]>,
     /// Changed since it was last saved.
     pub dirty: bool,
+    /// Its block entities as vanilla saves them, by where they are in the world.
+    pub entities: HashMap<(i32, i32, i32), Compound>,
 }
 
 impl Column {
@@ -286,7 +288,7 @@ fn from_proto(proto: &ProtoChunk, biomes: &BiomeIds) -> Result<Column, String> {
         }
         quarts.push(ids);
     }
-    Ok(Column { sections, biomes: quarts, dirty: true })
+    Ok(Column { sections, biomes: quarts, dirty: true, entities: HashMap::new() })
 }
 
 /// A chunk as vanilla saves it (`SerializableChunkData`): enough of it for Java to open the world.
@@ -326,7 +328,7 @@ pub fn save(x: i32, z: i32, column: &Column, names: &[String]) -> Result<NamedTa
     root.insert(key("LastUpdate"), Tag::Long(0));
     root.insert(key("InhabitedTime"), Tag::Long(0));
     root.insert(key("sections"), Tag::List(sections));
-    root.insert(key("block_entities"), Tag::List(Vec::new()));
+    root.insert(key("block_entities"), Tag::List(column.entities.values().cloned().map(Tag::Compound).collect()));
     Ok(NamedTag { name: key(""), tag: Tag::Compound(root) })
 }
 
@@ -368,7 +370,14 @@ fn load(root: &Tag, registry: &'static BlockRegistry, biomes: &BiomeIds) -> Resu
         }
         sections[i as usize] = Some((blocks, ids));
     }
-    let mut column = Column { sections: Vec::with_capacity(SECTIONS), biomes: Vec::with_capacity(SECTIONS), dirty: false };
+    let mut entities = HashMap::new();
+    if let Some(Tag::List(list)) = root.get("block_entities") {
+        for e in list {
+            let (Some(Tag::Int(x)), Some(Tag::Int(y)), Some(Tag::Int(z)), Tag::Compound(c)) = (e.get("x"), e.get("y"), e.get("z"), e) else { continue };
+            entities.insert((*x, *y, *z), c.clone());
+        }
+    }
+    let mut column = Column { sections: Vec::with_capacity(SECTIONS), biomes: Vec::with_capacity(SECTIONS), dirty: false, entities };
     for s in sections {
         let (blocks, ids) = match s {
             Some(s) => s,
