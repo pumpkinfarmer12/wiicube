@@ -144,12 +144,20 @@ installer)
     APP="$W/release/WiiCube Installer.app"; rm -rf "$APP"; mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
     cp "$BIN" "$APP/Contents/MacOS/" && cp "$W/installer/Info.plist" "$APP/Contents/" || exit 1
     ICONS="${TMPDIR:-/tmp}/wiicube.iconset"; rm -rf "$ICONS"; mkdir -p "$ICONS"
-    [ -f "$W/package/mac.png" ] || python3 "$W/package/art.py" "$W/package" || exit 1
-    for size in 16 32 128 256 512; do
-      sips -z $size $size "$W/package/mac.png" --out "$ICONS/icon_${size}x${size}.png" > /dev/null
-      sips -z $((size * 2)) $((size * 2)) "$W/package/mac.png" --out "$ICONS/icon_${size}x${size}@2x.png" > /dev/null
-    done
-    iconutil -c icns "$ICONS" -o "$APP/Contents/Resources/icon.icns" && codesign -s - --force "$APP" || exit 1
+    [ -d "$W/package/WiiCube.icon" ] || python3 "$W/package/art.py" "$W/package" || exit 1
+    if xcrun --find actool > /dev/null 2>&1; then
+      # Xcode's actool makes the icon macOS 26 and later want, and an .icns for older ones.
+      xcrun actool "$W/package/WiiCube.icon" --compile "$APP/Contents/Resources" --app-icon WiiCube \
+        --platform macosx --target-device mac --minimum-deployment-target 11.0 \
+        --output-partial-info-plist "${TMPDIR:-/tmp}/wiicube-icon.plist" > /dev/null || exit 1
+    else
+      for size in 16 32 128 256 512; do
+        sips -z $size $size "$W/package/mac.png" --out "$ICONS/icon_${size}x${size}.png" > /dev/null
+        sips -z $((size * 2)) $((size * 2)) "$W/package/mac.png" --out "$ICONS/icon_${size}x${size}@2x.png" > /dev/null
+      done
+      iconutil -c icns "$ICONS" -o "$APP/Contents/Resources/WiiCube.icns" || exit 1
+    fi
+    codesign -s - --force "$APP" || exit 1
     python3 "$W/tools/licenses.py" "$W/release/LICENSES.txt" "$RUST" installer || exit 1
     echo "Done: $APP"
   else

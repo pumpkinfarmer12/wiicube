@@ -2,6 +2,7 @@
 """Draws the app's icons and start-up pictures: a grass block on a light checker. The block's texture is
 drawn here, pixel by pixel from a fixed seed; no game files. usage: art.py folder"""
 import math
+import os
 import struct
 import sys
 import zlib
@@ -181,15 +182,17 @@ def png(path, w, h, at, alpha=None):
     open(path, "wb").write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", head) + chunk(b"IDAT", zlib.compress(b"".join(rows), 9)) + chunk(b"IEND", b""))
 
 
-def rounded(size, inset, radius):
-    """A macOS icon's shape: a rounded square, softened at the edge."""
-    lo, hi = inset, size - inset
+def rounded(size, inset):
+    """A macOS icon's shape: Apple's rounded square (a superellipse) in its grid, softened at the edge."""
+    half, mid = (size - 2 * inset) / 2, size / 2
 
     def alpha(x, y):
-        px, py = x + 0.5, y + 0.5
-        qx, qy = max(lo + radius - px, 0, px - (hi - radius)), max(lo + radius - py, 0, py - (hi - radius))
-        d = math.hypot(qx, qy) - radius if qx and qy else max(lo - px, px - hi, lo - py, py - hi)
-        return int(255 * max(0.0, min(1.0, 0.5 - d)))
+        k = 0.0
+        for i in range(4):
+            for j in range(4):
+                px, py = abs(x + (i + 0.5) / 4 - mid) / half, abs(y + (j + 0.5) / 4 - mid) / half
+                k += px ** 5 + py ** 5 <= 1
+        return int(255 * k / 16)
 
     return alpha
 
@@ -198,4 +201,12 @@ out = sys.argv[1]
 png(f"{out}/icon.png", 128, 128, picture(128, 128, Block(64, 65, 37), 26, samples=4))
 png(f"{out}/tv.png", 1280, 720, picture(1280, 720, Block(640, 300, 150), 130, word("WiiCube", 640, 530, 8)))
 png(f"{out}/gamepad.png", 854, 480, picture(854, 480, Block(427, 200, 100), 87, word("WiiCube", 427, 354, 5)))
-png(f"{out}/mac.png", 1024, 1024, picture(1024, 1024, Block(512, 518, 272), 168), rounded(1024, 100, 185))
+# The Mac's icon: for macOS 26 and later as an Icon Composer icon, whose shape and shadow the system
+# adds; for older ones already in the rounded shape.
+os.makedirs(f"{out}/WiiCube.icon/Assets", exist_ok=True)
+png(f"{out}/WiiCube.icon/Assets/art.png", 1024, 1024, picture(1024, 1024, Block(512, 520, 360), 200))
+open(f"{out}/WiiCube.icon/icon.json", "w").write(
+    '{"fill": "automatic", "groups": [{"layers": [{"glass": false, "image-name": "art.png", "name": "art"}], '
+    '"shadow": {"kind": "neutral", "opacity": 0.5}, "translucency": {"enabled": false, "value": 0.5}}], '
+    '"supported-platforms": {"squares": "shared"}}\n')
+png(f"{out}/mac.png", 1024, 1024, picture(1024, 1024, Block(512, 518, 290), 164), rounded(1024, 100))
