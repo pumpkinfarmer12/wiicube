@@ -8,12 +8,13 @@
 //!
 //! So far: a world to play in creative or survival, saved as it goes. Survival has breaking with
 //! the right tool, what blocks drop, items on the ground to pick up and throw, health, hunger,
-//! eating, falling, dying and living again, crafting in the inventory and at a crafting table, and
-//! chests (single and large). Not yet: mobs, other block entities (furnaces don't open), drowning,
-//! burning, random ticks, the other dimensions, commands and chat.
+//! eating, falling, dying and living again, crafting in the inventory and at a crafting table,
+//! chests (single and large) and furnaces. Not yet: mobs, other block entities, drowning, burning,
+//! random ticks, experience, the other dimensions, commands and chat.
 
 mod chunks;
 mod dropped;
+mod furnace;
 mod loot;
 mod recipes;
 
@@ -161,6 +162,7 @@ struct Data {
     foods: HashMap<i32, (i32, f32, bool, i32, Option<i32>)>,
     loot: loot::Tables,
     recipes: recipes::Recipes,
+    fuels: furnace::Fuels,
     given: Arc<Given>,
 }
 
@@ -221,7 +223,11 @@ impl Data {
         if recipes.len() == 0 {
             println!("single player: no recipes.txt in the world data: nothing can be crafted (make the packs again)");
         }
-        Ok(Data { registry, flags, behaviours, generator, config, items, item_ids, biomes, overworld, air, damage_types, enchantments, foods, loot, recipes, given })
+        let fuels = furnace::Fuels::load(&dir.join("fuel.txt"), &item_ids);
+        if fuels.len() == 0 {
+            println!("single player: no fuel.txt in the world data: nothing burns in furnaces (make the packs again)");
+        }
+        Ok(Data { registry, flags, behaviours, generator, config, items, item_ids, biomes, overworld, air, damage_types, enchantments, foods, loot, recipes, fuels, given })
     }
 }
 
@@ -275,12 +281,15 @@ struct Open {
     /// The blocks it is of (a large chest's two, the first one's slots first) and their name.
     at: Vec<BlockPos>,
     block: String,
+    /// A furnace's ContainerData, as the game was last told it.
+    told: [i32; 4],
 }
 
 /// The block entities that hold items, with how many.
 fn holds(block: &str) -> Option<usize> {
     match block {
         "minecraft:chest" | "minecraft:trapped_chest" | "minecraft:barrel" => Some(27),
+        _ if furnace::kind(block).is_some() => Some(3),
         _ => None,
     }
 }
@@ -577,6 +586,7 @@ impl Server {
         if self.joined && self.teleport.is_none() {
             self.tick_player(out);
             self.tick_dropped(out);
+            self.tick_furnaces(out);
             self.tick_menu(out);
         }
         if self.time % 20 == 0 {
@@ -1335,14 +1345,16 @@ impl Server {
         }
     }
 
-    /// What is in an open chest goes into its block entities at once, so it is saved with them.
+    /// What is in an open chest or furnace goes into its block entities at once, so it is saved
+    /// with them.
     fn keep_menu(&mut self) {
         let Some(m) = &self.player.menu else { return };
         if m.kind == crate::screen::Kind::Crafting {
             return;
         }
+        let n = m.items.len() / m.at.len().max(1);
         for (k, pos) in m.at.iter().enumerate() {
-            let part = &m.items[k * 27..(k + 1) * 27];
+            let part = &m.items[k * n..(k + 1) * n];
             let tag = items_tag(part, &self.data.items);
             if let Some(column) = self.chunks.get_mut(&(pos.x >> 4, pos.z >> 4))
                 && let Some(e) = column.entities.get_mut(&(pos.x, pos.y, pos.z))
@@ -1398,7 +1410,11 @@ impl Server {
             let mut slots: Vec<crate::screen::Slot> = view.iter().map(|s| s.clone().map(Arc::new)).collect();
             let mut carried: crate::screen::Slot = self.player.carried.clone().map(Arc::new);
             let items = self.data.given.items.clone();
-            let mut c = Clicks { kind, first, slots: &mut slots, carried: &mut carried, items: &items, chosen: -1, shut: 0, changed: Vec::new(), heard: None };
+            let furnace = self.player.menu.as_ref().and_then(|m| furnace::kind(&m.block));
+            let cooks = |item: i32| furnace.is_some_and(|k| self.data.recipes.cooked(k, item).is_some());
+            let burns = |item: i32| self.data.fuels.burns(item);
+            let furnace = furnace.map(|_| (&cooks as &dyn Fn(i32) -> bool, &burns as &dyn Fn(i32) -> bool));
+            let mut c = Clicks { kind, first, slots: &mut slots, carried: &mut carried, items: &items, chosen: -1, shut: 0, changed: Vec::new(), heard: None, furnace };
             done = c.click(slot, input, false);
             if done {
                 view = slots.into_iter().map(|s| s.map(|s| (*s).clone())).collect();
@@ -1414,7 +1430,14 @@ impl Server {
             if crafts {
                 view[0] = self.crafted(&view, wide);
             }
+            let input = (matches!(kind, Kind::Furnace(_)) && view[0] != before[0]).then(|| view[0].clone());
             self.set_menu_slots(p.container, view);
+            if let Some(now) = input
+                && let Some(m) = &self.player.menu
+            {
+                let pos = m.at[0];
+                self.furnace_input(pos, &before[0], &now);
+            }
             // What went out into the world.
             let at = self.player.pos;
             if slot == OUTSIDE {
@@ -1540,7 +1563,9 @@ impl Server {
             self.player.menu = Some(m);
             self.keep_menu();
             let m = self.player.menu.take().unwrap();
-            self.chest_heard(&m, false, out);
+            if furnace::kind(&m.block).is_none() {
+                self.chest_heard(&m, false, out);
+            }
         }
         self.give_back(back, Vec::new(), out);
     }
@@ -1566,7 +1591,7 @@ impl Server {
         }
         self.player.menus = self.player.menus % 100 + 1;
         let id = self.player.menus;
-        self.player.menu = Some(Open { id, kind, items, at, block: block.to_string() });
+        self.player.menu = Some(Open { id, kind, items, at, block: block.to_string(), told: [-1; 4] });
         let mut text = Compound::new();
         text.insert(key("translate"), Tag::String(JavaString::from(title)));
         out.play(play::Clientbound::OpenScreen(play::OpenScreen { container: id, menu, title: Tag::Compound(text) }));
@@ -1608,17 +1633,10 @@ impl Server {
             }
         }
         let mut items = Vec::new();
-        for p in &at {
-            let Some(column) = self.chunks.get_mut(&(p.x >> 4, p.z >> 4)) else { return };
-            let e = column.entities.entry((p.x, p.y, p.z)).or_insert_with(|| {
-                let mut c = Compound::new();
-                c.insert(key("id"), Tag::String(key(&block.name)));
-                c.insert(key("x"), Tag::Int(p.x));
-                c.insert(key("y"), Tag::Int(p.y));
-                c.insert(key("z"), Tag::Int(p.z));
-                c
-            });
-            items.extend(items_from(e.get(&key("Items")), 27, &self.data.item_ids));
+        for &p in &at {
+            let Some(e) = self.entity(p, &block.name) else { return };
+            let tag = e.get(&key("Items")).cloned();
+            items.extend(items_from(tag.as_ref(), 27, &self.data.item_ids));
         }
         let large = at.len() == 2;
         let title = match block.name.as_str() {
@@ -1664,16 +1682,145 @@ impl Server {
             let k = (pos.x, pos.y, pos.z);
             let Some(Tag::String(id)) = column.entities.get(&k).and_then(|e| e.get(&key("id"))) else { continue };
             let id = id.to_string_lossy();
-            if holds(&id).is_none() || id == name {
-                continue;
-            }
+            let Some(n) = holds(&id).filter(|_| id != name) else { continue };
             let e = column.entities.remove(&k).unwrap_or_default();
             column.dirty = true;
-            drops.extend(items_from(e.get(&key("Items")), 27, &self.data.item_ids).into_iter().flatten().map(|s| (pos, s)));
+            drops.extend(items_from(e.get(&key("Items")), n, &self.data.item_ids).into_iter().flatten().map(|s| (pos, s)));
         }
         for (pos, stack) in drops {
             self.drop_item(centre(pos), stack, None, out);
         }
+    }
+
+    /// The block entity at a place, made if there is none (as placing the block would have).
+    fn entity(&mut self, p: BlockPos, block: &str) -> Option<&mut Compound> {
+        let column = self.chunks.get_mut(&(p.x >> 4, p.z >> 4))?;
+        Some(column.entities.entry((p.x, p.y, p.z)).or_insert_with(|| {
+            let mut c = Compound::new();
+            c.insert(key("id"), Tag::String(key(block)));
+            c.insert(key("x"), Tag::Int(p.x));
+            c.insert(key("y"), Tag::Int(p.y));
+            c.insert(key("z"), Tag::Int(p.z));
+            c
+        }))
+    }
+
+    /// FurnaceBlock.openContainer (and the blast furnace's and smoker's).
+    fn open_furnace(&mut self, pos: BlockPos, kind: usize, out: &Out) {
+        let block = furnace::BLOCKS[kind];
+        let Some(e) = self.entity(pos, block) else { return };
+        let tag = e.get(&key("Items")).cloned();
+        let items = items_from(tag.as_ref(), 3, &self.data.item_ids);
+        // minecraft:furnace, blast_furnace and smoker.
+        let (title, menu, name) = [("container.furnace", 14, "furnace"), ("container.blast_furnace", 10, "blast_furnace"), ("container.smoker", 22, "smoker")][kind];
+        self.open_menu(crate::screen::Kind::Furnace(name), menu, title, items, vec![pos], block, out);
+    }
+
+    /// What a furnace needs to know, for `then`.
+    fn furnace_world<R>(&self, then: impl FnOnce(&furnace::World) -> R) -> R {
+        let most = |s: &Stack| crate::clicks::most(&self.data.given.items, s);
+        let remainder = |item: i32| self.data.items.get(item as usize).and_then(|n| recipes::remainder(n)).and_then(|n| self.data.item_ids.get(n).copied());
+        let id = |n: &str| self.data.item_ids.get(n).copied();
+        then(&furnace::World { recipes: &self.data.recipes, fuels: &self.data.fuels, most: &most, remainder: &remainder, wet_sponge: id("minecraft:wet_sponge"), bucket: id("minecraft:bucket"), water_bucket: id("minecraft:water_bucket") })
+    }
+
+    /// A furnace's input set from its menu.
+    fn furnace_input(&mut self, pos: BlockPos, before: &Option<Stack>, now: &Option<Stack>) {
+        let Some((kind, mut f)) = self.furnace_at(pos) else { return };
+        f.items[0] = now.clone();
+        self.furnace_world(|w| f.input_set(before, kind, w));
+        self.set_furnace(pos, &f);
+    }
+
+    fn furnace_at(&self, pos: BlockPos) -> Option<(usize, furnace::Furnace)> {
+        let e = self.chunks.get(&(pos.x >> 4, pos.z >> 4))?.entities.get(&(pos.x, pos.y, pos.z))?;
+        let Some(Tag::String(id)) = e.get(&key("id")) else { return None };
+        let kind = furnace::kind(&id.to_string_lossy())?;
+        let int = |k: &str| match e.get(&key(k)) {
+            Some(Tag::Int(n)) => *n,
+            Some(Tag::Short(n)) => i32::from(*n),
+            _ => 0,
+        };
+        let items = items_from(e.get(&key("Items")), 3, &self.data.item_ids);
+        let speed = match e.get(&key("speed_multiplier")) {
+            Some(Tag::Float(bits)) => f32::from_bits(*bits),
+            _ => 1.0,
+        };
+        let f = furnace::Furnace { items: [items[0].clone(), items[1].clone(), items[2].clone()], lit: int("lit_time_remaining"), lit_total: int("lit_total_time"), timer: int("cooking_time_spent"), total: int("cooking_total_time"), speed };
+        Some((kind, f))
+    }
+
+    /// AbstractFurnaceBlockEntity.saveAdditional, into the block entity kept with its chunk.
+    fn set_furnace(&mut self, pos: BlockPos, f: &furnace::Furnace) {
+        let tag = items_tag(&f.items, &self.data.items);
+        let Some(column) = self.chunks.get_mut(&(pos.x >> 4, pos.z >> 4)) else { return };
+        let Some(e) = column.entities.get_mut(&(pos.x, pos.y, pos.z)) else { return };
+        for (k, v) in [("cooking_time_spent", f.timer), ("cooking_total_time", f.total), ("lit_time_remaining", f.lit), ("lit_total_time", f.lit_total)] {
+            e.insert(key(k), Tag::Int(v));
+        }
+        e.insert(key("speed_multiplier"), Tag::Float(f.speed.to_bits()));
+        e.insert(key("Items"), tag);
+        column.dirty = true;
+    }
+
+    /// Every furnace in the loaded chunks burns and cooks; one open is shown how it goes.
+    fn tick_furnaces(&mut self, out: &Out) {
+        let mut at = Vec::new();
+        for column in self.chunks.values() {
+            for (&(x, y, z), e) in &column.entities {
+                if let Some(Tag::String(id)) = e.get(&key("id"))
+                    && furnace::kind(&id.to_string_lossy()).is_some()
+                {
+                    at.push(BlockPos::new(x, y, z));
+                }
+            }
+        }
+        let mut changed = Vec::new();
+        for pos in at {
+            let Some((kind, mut f)) = self.furnace_at(pos) else { continue };
+            // Only while its block is there (a broken one's contents are dropped).
+            let state = self.block_at(pos);
+            let Some(block) = self.data.registry.state(state).filter(|b| b.name == furnace::BLOCKS[kind]).cloned() else { continue };
+            let before = f.clone();
+            let ticked = self.furnace_world(|w| f.tick(kind, w));
+            if f != before {
+                self.set_furnace(pos, &f);
+            }
+            if let Some(lit) = ticked.lit {
+                let mut b = block.clone();
+                b.properties.insert("lit".into(), lit.to_string());
+                if let Some(id) = self.data.registry.id(&b)
+                    && let Some(column) = self.chunks.get_mut(&(pos.x >> 4, pos.z >> 4))
+                    && column.set(pos.x & 15, pos.y, pos.z & 15, id).is_some()
+                {
+                    changed.push((pos, Some(state)));
+                }
+            }
+            if let Some(stack) = ticked.dropped {
+                self.drop_item(centre(pos), stack, None, out);
+            }
+            // The menu open on it: what changed in its slots, and its progress.
+            if let Some(m) = self.player.menu.as_mut()
+                && m.at[0] == pos
+                && m.block == block.name
+            {
+                let state_id = self.player.state;
+                for i in 0..3 {
+                    if m.items[i] != f.items[i] {
+                        m.items[i] = f.items[i].clone();
+                        out.play(play::Clientbound::ContainerSetSlot(play::ContainerSetSlot { container: m.id, state: state_id, slot: i as i16, item: f.items[i].clone() }));
+                    }
+                }
+                let data = f.data();
+                for i in 0..4 {
+                    if data[i] != m.told[i] {
+                        m.told[i] = data[i];
+                        out.play(play::Clientbound::ContainerSetData(play::ContainerSetData { container: m.id, id: i as i16, value: data[i] as i16 }));
+                    }
+                }
+            }
+        }
+        self.tell_changes(&changed, out);
     }
 
     /// ServerPlayerGameMode.useItemOn: the block first unless sneaking with something in hand,
@@ -1694,6 +1841,8 @@ impl Server {
         let name = block.as_ref().map_or("", |b| b.name.as_str());
         if name == "minecraft:crafting_table" {
             self.open_table(pos, out);
+        } else if let Some(kind) = furnace::kind(name) {
+            self.open_furnace(pos, kind, out);
         } else if let Some(block) = block.as_ref().filter(|b| holds(&b.name).is_some()) {
             self.open_chest(pos, block, out);
         } else {

@@ -1,6 +1,7 @@
 //! Crafting: which recipe a grid makes (ShapedRecipe and ShapelessRecipe.matches), from
 //! `world/recipes.txt` (see `wiicube-prepare/src/world.rs`). The special recipes (dyeing, banners,
-//! fireworks, repairing, ...) and those whose result has components aren't there.
+//! fireworks, repairing, ...) and those whose result has components aren't there. And what the
+//! furnaces cook (AbstractCookingRecipe).
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -19,7 +20,17 @@ struct Recipe {
     count: i32,
 }
 
-pub struct Recipes(Vec<Recipe>);
+/// A furnace's recipe: for a furnace (0), a blast furnace (1) or a smoker (2).
+pub struct Cooking {
+    pub furnace: usize,
+    pub ingredient: Ingredient,
+    pub result: i32,
+    pub count: i32,
+    /// Ticks it takes, at the usual speed.
+    pub ticks: i32,
+}
+
+pub struct Recipes(Vec<Recipe>, Vec<Cooking>);
 
 impl Recipes {
     pub fn load(path: &Path, ids: &HashMap<String, i32>) -> Recipes {
@@ -29,9 +40,22 @@ impl Recipes {
             (!list.is_empty()).then_some(list)
         };
         let mut out = Vec::new();
+        let mut cooking = Vec::new();
         for line in text.lines() {
             let f: Vec<&str> = line.split('\t').collect();
             let recipe = match f.as_slice() {
+                ["cook", kind, result, count, ticks, _experience, item] => {
+                    let furnace = match *kind {
+                        "smelting" => 0,
+                        "blasting" => 1,
+                        "smoking" => 2,
+                        _ => continue,
+                    };
+                    if let (Some(ingredient), Some(&result), Ok(count), Ok(ticks)) = (ingredient(item), ids.get(*result), count.parse(), ticks.parse()) {
+                        cooking.push(Cooking { furnace, ingredient, result, count, ticks });
+                    }
+                    continue;
+                }
                 ["shaped", w, h, result, count, cells @ ..] => {
                     let (Ok(width), Ok(height)) = (w.parse::<usize>(), h.parse::<usize>()) else { continue };
                     if cells.len() != width * height {
@@ -54,7 +78,12 @@ impl Recipes {
             let (Some(&result), Ok(count)) = (ids.get(*result), count.parse()) else { continue };
             out.push(Recipe { shape, result, count });
         }
-        Recipes(out)
+        Recipes(out, cooking)
+    }
+
+    /// RecipeManager.getRecipeFor for a furnace: what cooks an item.
+    pub fn cooked(&self, furnace: usize, item: i32) -> Option<&Cooking> {
+        self.1.iter().find(|c| c.furnace == furnace && c.ingredient.contains(&item))
     }
 
     pub fn len(&self) -> usize {

@@ -4,7 +4,8 @@
 //! configuring (`config.bin`: its RegistryData and UpdateTags packets, each a big-endian length
 //! then the body), the items' names by number (`items.txt`), what breaking each block drops
 //! (`loot.txt`: a block's name, a tab, its loot table as one line of JSON, with the named tool
-//! predicates and item tags written out) and what food does (`foods.txt`).
+//! predicates and item tags written out), what food does (`foods.txt`), the recipes (`recipes.txt`)
+//! and how long each fuel burns (`fuel.txt`).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
@@ -129,12 +130,14 @@ pub fn make(resources: &Path, out: &Path) {
     loot(&data, &out.join("loot.txt"));
     foods(resources, &out.join("foods.txt"));
     recipes(&data, &out.join("recipes.txt"));
+    fuel(resources, &data, &out.join("fuel.txt"));
 }
 
 /// The crafting recipes, a line each, tab between fields, tags opened up and patterns shrunk:
 /// `shaped W H result count cell...` (a cell is `-` or its items with commas between), or
 /// `shapeless result count ingredient...`. Not those whose result has components, nor the special,
-/// dye and transmute ones.
+/// dye and transmute ones. And the furnaces': `cook TYPE result count ticks experience ingredient`
+/// (TYPE smelting, blasting or smoking).
 fn recipes(data: &Path, to: &Path) {
     let mut names = Vec::new();
     walk(&data.join("recipe"), "", &mut names);
@@ -189,10 +192,86 @@ fn recipes(data: &Path, to: &Path) {
                 }
                 text.push_str(&format!("shapeless\t{id}\t{count}\t{}\n", parts.join("\t")));
             }
+            kind @ ("minecraft:smelting" | "minecraft:blasting" | "minecraft:smoking") => {
+                let item = ingredient(&r["ingredient"]);
+                if item.is_empty() {
+                    continue;
+                }
+                let kind = &kind["minecraft:".len()..];
+                let ticks = r["cookingtime"].as_i64().unwrap_or(if kind == "smelting" { 200 } else { 100 });
+                let experience = r["experience"].as_f64().unwrap_or(0.0);
+                text.push_str(&format!("cook\t{kind}\t{id}\t{count}\t{ticks}\t{experience}\t{item}\n"));
+            }
             _ => {}
         }
     }
     fs::write(to, text).expect("write recipes.txt");
+}
+
+/// The furnaces, in the order of `fuel.txt`'s columns.
+const FURNACES: [&str; 3] = ["minecraft:furnace", "minecraft:blast_furnace", "minecraft:smoker"];
+
+/// Each fuel (an item with `cooking_fuel`), a line: its name, then how many ticks it burns in a
+/// furnace, a blast furnace and a smoker, then how fast each cooks with it. The numbers are the
+/// context providers the component names, worked out for each block.
+fn fuel(resources: &Path, data: &Path, to: &Path) {
+    let components: Value = serde_json::from_slice(&fs::read(resources.join("items.json")).expect("items.json")).expect("items.json");
+    let mut text = String::new();
+    for (name, c) in components.as_object().into_iter().flatten() {
+        let fuel = &c["minecraft:cooking_fuel"];
+        if fuel.is_null() {
+            continue;
+        }
+        let ticks: Option<Vec<f64>> = FURNACES.iter().map(|b| provided(&fuel["burn_time"], "context_int_provider", b, data).map(f64::trunc)).collect();
+        let speeds: Option<Vec<f64>> = FURNACES.iter().map(|b| if fuel["speed_multiplier"].is_null() { Some(1.0) } else { provided(&fuel["speed_multiplier"], "context_float_provider", b, data) }).collect();
+        let (Some(ticks), Some(speeds)) = (ticks, speeds) else {
+            eprintln!("fuel.txt: can't work out {name}'s burning");
+            continue;
+        };
+        let list = |v: &[f64]| v.iter().map(f64::to_string).collect::<Vec<_>>().join("\t");
+        text.push_str(&format!("{name}\t{}\t{}\n", list(&ticks), list(&speeds)));
+    }
+    fs::write(to, text).expect("write fuel.txt");
+}
+
+/// A context number provider (ContextIntProvider and ContextFloatProvider) where `block` is: as
+/// far as fuel uses them.
+fn provided(v: &Value, kind: &str, block: &str, data: &Path) -> Option<f64> {
+    let read = |path: &str, kind: &str| -> Option<Value> {
+        let path = path.trim_start_matches("minecraft:");
+        fs::read(data.join(kind).join(format!("{path}.json"))).ok().and_then(|b| serde_json::from_slice(&b).ok())
+    };
+    let int = kind == "context_int_provider";
+    match v {
+        Value::Number(n) => n.as_f64(),
+        Value::String(path) => provided(&read(path, kind)?, kind, block, data),
+        // Only the kinds fuel uses; any other leaves the item out, said when packs are made.
+        Value::Object(_) => {
+            let side = |k: &str| provided(&v[k], kind, block, data);
+            match v["type"].as_str()?.trim_start_matches("minecraft:") {
+                "conditional" => {
+                    let condition = match &v["condition"] {
+                        Value::String(path) => read(path, "predicate")?,
+                        other => other.clone(),
+                    };
+                    if condition["type"].as_str()? != "minecraft:match_block" {
+                        return None;
+                    }
+                    let blocks: Vec<&str> = match &condition["blocks"] {
+                        Value::String(s) => vec![s.as_str()],
+                        Value::Array(a) => a.iter().filter_map(Value::as_str).collect(),
+                        _ => return None,
+                    };
+                    side(if blocks.contains(&block) { "on_true" } else { "on_false" })
+                }
+                // Java's: whole numbers divide to whole numbers, towards 0.
+                "div" if int => Some((side("left")? / side("right")?).trunc()),
+                "div" => Some(side("left")? / side("right")?),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
 }
 
 /// The blocks' loot tables, one a line, made simpler to read on the console: a condition that names

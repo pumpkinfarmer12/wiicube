@@ -939,7 +939,7 @@ impl Screens {
             }
         }
         let shut = if m.kind == Kind::Crafter { (0..9).fold(0, |s, i| s | u16::from(m.data[i] == 1) << i) } else { 0 };
-        let mut c = Clicks { kind: m.kind, first: m.kind.layout().2.len(), slots: &mut m.slots, carried: &mut self.carried, items: &items, chosen, shut, changed: Vec::new(), heard: None };
+        let mut c = Clicks { kind: m.kind, first: m.kind.layout().2.len(), slots: &mut m.slots, carried: &mut self.carried, items: &items, chosen, shut, changed: Vec::new(), heard: None, furnace: None };
         if (0..c.first as i32).contains(&at) {
             self.book.settle();
         }

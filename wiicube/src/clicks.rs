@@ -59,6 +59,8 @@ pub struct Clicks<'a> {
     pub changed: Vec<usize>,
     /// What was to be heard.
     pub heard: Option<&'static str>,
+    /// What a furnace cooks and what burns in it, by item: only the server knows.
+    pub furnace: Option<(&'a dyn Fn(i32) -> bool, &'a dyn Fn(i32) -> bool)>,
 }
 
 /// How many of them make a stack.
@@ -121,6 +123,8 @@ impl Clicks<'_> {
             Kind::Own | Kind::Crafting | Kind::Rows(_) | Kind::Grid | Kind::Hopper | Kind::Anvil | Kind::Merchant => Some(true),
             Kind::Shulker => Some(!key.ends_with("shulker_box")),
             Kind::Furnace(_) if i == 0 => Some(true),
+            // FurnaceFuelSlot (buckets aren't let in here).
+            Kind::Furnace(_) => self.furnace.map(|(_, burns)| burns(s.item)),
             Kind::Enchanting => Some(i == 0 || key == "lapis_lazuli"),
             Kind::Crafter => Some(self.shut >> i & 1 == 0),
             _ => None,
@@ -328,7 +332,7 @@ impl Clicks<'_> {
         true
     }
 
-    /// Player.quickMoveStack of the screens that are only chests, and of the player's own.
+    /// quickMoveStack of the screens that are only chests, of the player's own, and (on the server) furnaces.
     fn quick(&mut self, i: usize, here: Slot) -> bool {
         let Some(h) = here.as_deref() else { return true };
         let (first, end) = (self.first, self.slots.len());
@@ -346,6 +350,18 @@ impl Clicks<'_> {
                 }
             }
             Kind::Rows(_) | Kind::Grid | Kind::Hopper | Kind::Shulker => vec![if i < first { (first, end, true) } else { (0, first, false) }],
+            // AbstractFurnaceMenu.quickMoveStack.
+            Kind::Furnace(_) => {
+                let Some((cooks, burns)) = self.furnace else { return false };
+                match i {
+                    2 => vec![(3, 39, true)],
+                    0 | 1 => vec![(3, 39, false)],
+                    _ if cooks(h.item) => vec![(0, 1, false)],
+                    _ if burns(h.item) => vec![(1, 2, false)],
+                    3..30 => vec![(30, 39, false)],
+                    _ => vec![(3, 30, false)],
+                }
+            }
             _ => return false,
         };
         let mut left = h.count;
