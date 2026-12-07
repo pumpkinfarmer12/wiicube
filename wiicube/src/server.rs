@@ -260,6 +260,8 @@ struct Player {
     told: (f32, i32, f32),
     /// A crafting table's menu, when one is open: its result, then its grid.
     table: Option<Vec<Option<Stack>>>,
+    /// Where that table is.
+    table_at: BlockPos,
 }
 
 const SLOTS: usize = 46;
@@ -323,6 +325,7 @@ impl Server {
             finishing: None,
             eating: None,
             table: None,
+            table_at: BlockPos::new(0, 0, 0),
             told: (-1.0, -1, -1.0),
         };
         let mut spawn = None;
@@ -558,6 +561,7 @@ impl Server {
         if self.joined && self.teleport.is_none() {
             self.tick_player(out);
             self.tick_dropped(out);
+            self.tick_table(out);
         }
         if self.time % 20 == 0 {
             out.play(play::Clientbound::SetTime(play::SetTime { game_time: self.time, clocks: Vec::new() }));
@@ -1485,12 +1489,29 @@ impl Server {
         self.tell_slots(&changed, out);
     }
 
+    /// CraftingMenu.stillValid: the table's menu closes once the table is gone or more than 8 blocks
+    /// away.
+    fn tick_table(&mut self, out: &Out) {
+        if self.player.table.is_none() {
+            return;
+        }
+        let at = self.player.table_at;
+        let there = self.data.registry.state(self.block_at(at)).is_some_and(|s| s.name == "minecraft:crafting_table");
+        let p = self.player.pos;
+        let far = (0..3).map(|i| p[i] - (f64::from([at.x, at.y, at.z][i]) + 0.5)).map(|d| d * d).sum::<f64>() > 64.0;
+        if !there || far {
+            self.closed(TABLE, out);
+            out.play(play::Clientbound::ContainerClose(play::ContainerClose { container: TABLE }));
+        }
+    }
+
     /// CraftingTableBlock.useWithoutItem: its menu opens.
-    fn open_table(&mut self, out: &Out) {
+    fn open_table(&mut self, at: BlockPos, out: &Out) {
         if self.player.table.is_some() {
             self.closed(TABLE, out);
         }
         self.player.table = Some(vec![None; 10]);
+        self.player.table_at = at;
         let mut title = Compound::new();
         title.insert(key("translate"), Tag::String(JavaString::from("container.crafting")));
         // The menu type's number: minecraft:crafting.
@@ -1514,7 +1535,7 @@ impl Server {
         // The one block with a menu here so far.
         let table = !(self.player.sneaking && item.is_some()) && self.data.registry.state(self.block_at(pos)).is_some_and(|s| s.name == "minecraft:crafting_table");
         if table {
-            self.open_table(out);
+            self.open_table(pos, out);
         } else {
             let mut level = Level { chunks: &mut self.chunks, random: &mut self.random, time: self.time, changed: &mut changed };
             let b = &self.data.behaviours;
