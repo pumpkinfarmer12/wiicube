@@ -100,13 +100,10 @@ pub struct Game {
     pub uses: Arc<Vec<Item>>,
     pub target: Option<Hit>,
     pub slot: i32,
-    /// Sprinting stays on until the player stops moving forward.
-    sprint_latched: bool,
+    /// Toggle sprint: the sprint button counts as held until pressed again.
+    sprint_toggled: bool,
     /// Sneaking was turned on (if it is to stay on).
     sneak_latched: bool,
-    /// Ticks since walking forward began, for the second push that sprints, and whether it goes on.
-    since_forward: u32,
-    forward: bool,
     /// Ticks the drop button has been down.
     drop_ticks: u32,
     /// How far the right stick has turned a list, in rows.
@@ -251,10 +248,8 @@ impl Game {
             speeds: HashMap::new(),
             target: None,
             slot: 0,
-            sprint_latched: false,
+            sprint_toggled: false,
             sneak_latched: false,
-            since_forward: 100,
-            forward: false,
             drop_ticks: 0,
             scrolled: 0.0,
             perspective: 0,
@@ -497,19 +492,11 @@ impl Game {
             self.sneak_latched ^= c.sneak_pressed;
             c.sneak = self.sneak_latched && !player.flying || c.sneak && player.flying;
         }
-        // Sprint: the button latches it, or pushing forward twice within seven ticks (LocalPlayer's
-        // sprintTriggerTime); stopping, sneaking and hunger let go.
-        let forward = c.move_y > 0.8;
-        if forward && !self.forward {
-            self.sprint_latched |= self.since_forward < 7;
-            self.since_forward = 0;
-        }
-        self.forward = forward;
-        self.since_forward = self.since_forward.saturating_add(1);
-        self.sprint_latched |= if self.settings.toggle_sprint { c.sprint_pressed } else { c.sprint };
-        if c.move_y < 0.5 || (c.sneak && !player.flying) || !(self.overlay.food > 6 || player.may_fly) || self.overlay.effects.contains_key(&effect::BLINDNESS) {
-            self.sprint_latched = false;
-        }
+        // Sprint: the button (held, or toggled on); the player decides when a sprint starts and stops.
+        self.sprint_toggled ^= self.settings.toggle_sprint && c.sprint_pressed;
+        let sprint = if self.settings.toggle_sprint { self.sprint_toggled } else { c.sprint };
+        // Player.hasEnoughFoodToDoExhaustiveManoeuvres and LocalPlayer.isMobilityRestricted.
+        let tired = !(self.overlay.food > 6 || player.may_fly) || self.overlay.effects.contains_key(&effect::BLINDNESS);
         // A double tap of A toggles flying where the server allows it.
         if c.jump_pressed {
             if self.since_jump_press < 7 && player.may_fly && mode != SPECTATOR {
@@ -535,7 +522,7 @@ impl Game {
         self.since_jump_press = self.since_jump_press.saturating_add(1);
 
         let input = if walking {
-            Input { forward: c.move_y, strafe: -c.move_x, jump: c.jump, sneak: c.sneak, sprint: self.sprint_latched, using: slowed }
+            Input { forward: c.move_y, strafe: -c.move_x, jump: c.jump, sneak: c.sneak, sprint, tired, using: slowed }
         } else {
             Input::default()
         };
@@ -625,7 +612,7 @@ impl Game {
             Some((at, from)) => {
                 (player.previous, player.pos, player.vel) = (from, at, [0.0; 3]);
                 (player.sneaking, player.on_ground) = (false, false);
-                player.sprinting = input.sprint && input.forward > 0.8 && self.vehicle.as_ref().is_some_and(|v| v.sprints());
+                player.sprinting = (player.sprinting || input.sprint) && !input.tired && input.forward > 1.0e-5 && self.vehicle.as_ref().is_some_and(|v| v.sprints());
             }
             // LocalPlayer.isControlledCamera: looking out of another, it stays put.
             None if self.watching.is_some() => player.vel = [0.0; 3],
@@ -781,7 +768,7 @@ impl Game {
                         && let Some(p) = &mut self.player
                     {
                         p.vel = [p.vel[0] * 0.6, p.vel[1], p.vel[2] * 0.6];
-                        (p.sprinting, self.sprint_latched) = (false, false);
+                        p.sprinting = false;
                     }
                 }
                 if self.target.is_none() {
@@ -1765,7 +1752,7 @@ impl Game {
         if let Some((hit, _)) = self.breaking.take() {
             self.action(action::ABORT_DESTROY, &hit);
         }
-        self.sprint_latched = false;
+        self.sprint_toggled = false;
     }
 
     /// The inventory stays on the GamePad, and the TV shows none.

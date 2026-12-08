@@ -33,7 +33,10 @@ pub struct Input {
     pub strafe: f32,
     pub jump: bool,
     pub sneak: bool,
+    /// The sprint button is down (or toggled on).
     pub sprint: bool,
+    /// Too hungry or blind to sprint.
+    pub tired: bool,
     /// Eating, drawing a bow: at a fifth of the speed.
     pub using: bool,
 }
@@ -272,6 +275,10 @@ pub struct Player {
     /// Webs and such: what the next move is cut to.
     stuck: [f64; 3],
     jump_delay: u8,
+    /// LocalPlayer.sprintTriggerTime: a second push forward within it sprints.
+    sprint_trigger: u8,
+    /// Pushing forward last tick.
+    had_impulse: bool,
     /// How deep it stands in water and in lava.
     wet: f64,
     lava: f64,
@@ -321,6 +328,8 @@ impl Player {
             fall: 0.0,
             stuck: [0.0; 3],
             jump_delay: 0,
+            sprint_trigger: 0,
+            had_impulse: false,
             wet: 0.0,
             lava: 0.0,
             eye_wet: false,
@@ -866,14 +875,35 @@ impl Player {
 
     /// LocalPlayer.aiStep: when a sprint begins and ends.
     fn sprint(&mut self, input: &Input, low: bool) {
-        let possible = |shallow: bool| input.sprint && (shallow || !self.in_water || self.eye_wet);
-        let start = input.forward > 0.8 && possible(self.flying) && !input.using && (!(self.gliding || low) || self.eye_wet);
-        let stop = if self.swimming {
-            !possible(true) || !self.in_water || (input.forward <= 0.0 && !self.on_ground && !self.sneaking)
-        } else {
-            !possible(self.flying) || input.forward < 0.5 || (self.horizontal_collision && !self.minor)
-        };
-        self.sprinting = (self.sprinting || start) && !stop;
+        self.sprint_trigger = self.sprint_trigger.saturating_sub(1);
+        // ClientInput.hasForwardImpulse: any push forward at all.
+        let impulse = input.forward > 1.0e-5;
+        let had = core::mem::replace(&mut self.had_impulse, impulse);
+        if input.sneak || input.using || input.forward < 0.0 {
+            self.sprint_trigger = 0;
+        }
+        // isSprintingPossible: not in shallow water unless flying (or swimming).
+        let possible = |deep_ok: bool| !input.tired && (deep_ok || !self.in_water || self.eye_wet);
+        // canStartSprinting.
+        if !self.sprinting && impulse && possible(self.flying) && !input.using && (!self.gliding || self.eye_wet) && (!low || self.eye_wet) {
+            if !had {
+                // Options.sprintWindow, 7 ticks.
+                if self.sprint_trigger > 0 {
+                    self.sprinting = true;
+                } else {
+                    self.sprint_trigger = 7;
+                }
+            }
+            self.sprinting |= input.sprint;
+        }
+        // shouldStopSwimSprinting / shouldStopRunSprinting; the button needn't stay down.
+        if self.sprinting {
+            self.sprinting = !if self.swimming {
+                !possible(true) || !self.in_water || (!impulse && !self.on_ground && !input.sneak)
+            } else {
+                !possible(self.flying) || !impulse || (self.horizontal_collision && !self.minor)
+            };
+        }
     }
 
     /// LivingEntity.aiStep's jumping, out of water too.
@@ -986,17 +1016,19 @@ impl Player {
         };
         self.fall = 0.0;
         if self.in_water {
-            let mut slow = if self.sprinting { 0.9 } else { 0.8 };
-            let mut speed = 0.02;
-            let gift = self.gifts.in_water * if self.on_ground { 1.0 } else { 0.5 };
+            // LivingEntity.travelInWater works in floats.
+            let mut slow: f32 = if self.sprinting { 0.9 } else { 0.8 };
+            let mut speed: f32 = 0.02;
+            let gift = self.gifts.in_water as f32 * if self.on_ground { 1.0 } else { 0.5 };
             if gift > 0.0 {
                 slow += (0.546_000_06 - slow) * gift;
-                speed += (self.pace - speed) * gift;
+                speed += (self.pace as f32 - speed) * gift;
             }
             if self.gifts.grace {
                 slow = 0.96;
             }
-            self.move_relative(speed, input);
+            let slow = f64::from(slow);
+            self.move_relative(f64::from(speed), input);
             let v = self.vel;
             self.move_by(v, world, blocks);
             if self.horizontal_collision && self.climbing(world, blocks) {
@@ -1004,7 +1036,7 @@ impl Player {
             }
             self.vel = [self.vel[0] * slow, sink(self.vel[1] * f64::from(0.8f32), self.sprinting), self.vel[2] * slow];
         } else {
-            self.move_relative(0.02, input);
+            self.move_relative(f64::from(0.02f32), input);
             let v = self.vel;
             self.move_by(v, world, blocks);
             if self.lava <= if self.eye[1] < 0.4 { 0.0 } else { 0.4 } {

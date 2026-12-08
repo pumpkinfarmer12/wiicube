@@ -156,7 +156,7 @@ impl Vehicle {
         }
     }
 
-    /// AbstractBoat.floatBoat, controlBoat and move.
+    /// AbstractBoat.tick: getStatus, the fluid's push (Entity.baseTick), floatBoat, controlBoat and move.
     fn boat(&mut self, input: Input, world: &World, blocks: &Blocks, models: &Models) {
         let b = &mut self.body;
         b.previous = b.pos;
@@ -166,10 +166,13 @@ impl Vehicle {
             (lo[0]..hi[0]).flat_map(move |x| (lo[1]..hi[1]).flat_map(move |y| (lo[2]..hi[2]).map(move |z| [x, y, z])))
         };
         let fluid = |p: [i32; 3]| world.state(p[0], p[1], p[2]).map(|s| models.look(s).fluid).unwrap_or_default();
-        let top = |p: [i32; 3]| {
+        // FluidState.getHeight: a whole block with water over it, else its own height (a float).
+        let height = |p: [i32; 3]| {
             let f = fluid(p);
-            f.is_water().then(|| f64::from(p[1]) + if fluid([p[0], p[1] + 1, p[2]]).is_water() { 1.0 } else { f64::from(f.height()) })
+            f.is_water().then(|| if fluid([p[0], p[1] + 1, p[2]]).is_water() { 1.0f32 } else { f.height() })
         };
+        // The float sum Java makes of the block's y and that height.
+        let top = |p: [i32; 3]| height(p).map(|h| f64::from(p[1] as f32 + h));
         // isUnderwater, checkInWater, getGroundFriction.
         let mut level = f64::MIN;
         let mut status = None;
@@ -194,38 +197,97 @@ impl Vehicle {
                 status = Some(Status::Water);
             }
         }
-        let mut slow = 0.9;
+        // The friction the boat slows by (invFriction), a float.
+        let mut slow = 0.9f32;
         let mut status = status.unwrap_or_else(|| {
-            // The ground under it: ice lets it slide.
-            let (mut sum, mut n) = (0.0, 0);
-            for [x, y, z] in cells([bb.min[0], bb.min[1] - 0.001, bb.min[2]], [bb.max[0], bb.min[1], bb.max[2]]) {
-                if let Some(s) = world.state(x, y, z).filter(|s| *s != 0 && !blocks.collision(*s).is_empty()) {
-                    sum += f64::from(blocks.get(s).friction);
-                    n += 1;
+            // getGroundFriction: the blocks whose shape meets a thin box under it, their friction averaged.
+            let (lo, hi) = ([bb.min[0], bb.min[1] - 0.001, bb.min[2]], [bb.max[0], bb.min[1], bb.max[2]]);
+            let (x0, x1) = (lo[0].floor() as i32 - 1, hi[0].ceil() as i32 + 1);
+            let (z0, z1) = (lo[2].floor() as i32 - 1, hi[2].ceil() as i32 + 1);
+            let (y0, y1) = (lo[1].floor() as i32 - 1, hi[1].ceil() as i32 + 1);
+            let (mut sum, mut n) = (0.0f32, 0u32);
+            for x in x0..x1 {
+                for z in z0..z1 {
+                    let edge = i32::from(x == x0 || x == x1 - 1) + i32::from(z == z0 || z == z1 - 1);
+                    if edge == 2 {
+                        continue;
+                    }
+                    for y in y0..y1 {
+                        if edge > 0 && (y == y0 || y == y1 - 1) {
+                            continue;
+                        }
+                        let Some(s) = world.state(x, y, z).filter(|s| *s != 0) else { continue };
+                        let (o, at) = (crate::pack::stray(blocks.get(s).strays, x, z), [x, y, z].map(f64::from));
+                        if blocks.collision(s).iter().any(|c| (0..3).all(|i| lo[i] < at[i] + c[i + 3] + o[i] && hi[i] > at[i] + c[i] + o[i])) {
+                            sum += blocks.get(s).friction;
+                            n += 1;
+                        }
+                    }
                 }
             }
             if n == 0 {
                 return Status::Air;
             }
-            slow = sum / f64::from(n) / 2.0;
+            // floatBoat slows by the whole friction this tick: the halving for a player rider only
+            // changes the field, which getStatus sets again before it is used.
+            slow = sum / n as f32;
             Status::Land
         });
+        // Entity.updateFluidInteraction (from baseTick, after getStatus): water and lava push it along.
+        {
+            let (min, max) = (bb.min.map(|v| v + 0.001), bb.max.map(|v| v - 0.001));
+            let mut deep = [0.0f64; 2];
+            let mut push = [[0.0f64; 3]; 2];
+            let mut n = [0u32; 2];
+            for p in cells(min, max) {
+                let f = fluid(p);
+                if !f.is_some() {
+                    continue;
+                }
+                let above = fluid([p[0], p[1] + 1, p[2]]);
+                let t = f64::from(p[1]) + if above.is_some() && above.same(f) { 1.0 } else { f64::from(f.height()) };
+                if t < min[1] {
+                    continue;
+                }
+                let k = usize::from(!f.is_water());
+                deep[k] = deep[k].max(t - min[1]);
+                let mut flow = crate::player::flow(p, f, world, blocks, models);
+                if deep[k] < 0.4 {
+                    flow = flow.map(|v| v * deep[k]);
+                }
+                push[k] = std::array::from_fn(|i| push[k][i] + flow[i]);
+                n[k] += 1;
+            }
+            for (k, strength) in [(0, 0.014), (1, 0.007 / 3.0)] {
+                let length = push[k].iter().map(|v| v * v).sum::<f64>().sqrt();
+                if length < 1.0e-5 {
+                    continue;
+                }
+                let mut by = push[k].map(|v| v / f64::from(n[k]) * strength);
+                let l = by.iter().map(|v| v * v).sum::<f64>().sqrt();
+                if b.vel[0].abs() < 0.003 && b.vel[2].abs() < 0.003 && l < 0.0045 {
+                    by = by.map(|v| v / l * 0.0045);
+                }
+                b.vel = std::array::from_fn(|i| b.vel[i] + by[i]);
+            }
+        }
+        // floatBoat.
         let (mut gravity, mut lift) = (0.04, 0.0);
         if self.status == Status::Air && !matches!(status, Status::Air | Status::Land) {
-            // It comes down on the water and stays on top.
+            // It comes down on the water and stays on top (getWaterLevelAbove, in floats).
             let mut over = bb.max[1].floor() as i32;
             let end = (bb.max[1] - self.fell).ceil() as i32;
             let above = loop {
                 if over >= end {
-                    break f64::from(end) + 1.0;
+                    break (end + 1) as f32;
                 }
-                let h = cells([bb.min[0], f64::from(over), bb.min[2]], [bb.max[0], f64::from(over) + 1.0, bb.max[2]]).filter_map(|p| Some(top(p)? - f64::from(over))).fold(0.0, f64::max);
+                let h = cells([bb.min[0], f64::from(over), bb.min[2]], [bb.max[0], f64::from(over) + 1.0, bb.max[2]]).filter_map(|p| height(p)).fold(0.0f32, f32::max);
                 if h < 1.0 {
-                    break f64::from(over) + h;
+                    break over as f32 + h;
                 }
                 over += 1;
             };
-            let y = above - b.height + 0.101;
+            let y = f64::from(above - b.height as f32) + 0.101;
             if b.fits(y - b.pos[1], world, blocks) {
                 (b.pos[1], b.vel[1]) = (y, 0.0);
                 self.fell = 0.0;
@@ -235,19 +297,21 @@ impl Vehicle {
             match status {
                 Status::Water => lift = (level - bb.min[1]) / b.height,
                 Status::UnderFlowing => gravity = 7.0e-4,
-                Status::Under => (lift, slow) = (0.01, 0.45),
+                Status::Under => (lift, slow) = (f64::from(0.01f32), 0.45),
                 Status::Land | Status::Air => {}
             }
-            b.vel = [b.vel[0] * slow, b.vel[1] - gravity, b.vel[2] * slow];
-            self.spin *= slow as f32;
+            let slow64 = f64::from(slow);
+            b.vel = [b.vel[0] * slow64, b.vel[1] - gravity, b.vel[2] * slow64];
+            self.spin *= slow;
             if lift > 0.0 {
                 b.vel[1] = (b.vel[1] + lift * (0.04 / 0.65)) * 0.75;
             }
         }
         self.status = status;
+        // controlBoat.
         let (left, right, up, down) = (input.strafe > 0.3, input.strafe < -0.3, input.forward > 0.3, input.forward < -0.3);
         self.spin += f32::from(i8::from(right) - i8::from(left));
-        let mut push = 0.0;
+        let mut push = 0.0f32;
         if left != right && !up && !down {
             push += 0.005;
         }
@@ -258,13 +322,14 @@ impl Vehicle {
         if down {
             push -= 0.005;
         }
-        let (s, c) = f64::from(-b.yaw).to_radians().sin_cos();
-        b.vel[0] += s * push;
-        b.vel[2] += c * push;
+        // Mth.sin and Mth.cos: the table's values, of the float angle.
+        b.vel[0] += f64::from(mth_sin(f64::from(-b.yaw * 0.017_453_292)) * push);
+        b.vel[2] += f64::from(mth_cos(f64::from(b.yaw * 0.017_453_292)) * push);
         self.paddles = [right && !left || up, left && !right || up];
+        // checkFallDamage (inside Entity.move, before a collision zeroes it) keeps lastYd.
+        self.fell = b.vel[1];
         let v = b.vel;
         b.move_by(v, world, blocks);
-        self.fell = b.vel[1];
     }
 
     /// AbstractHorse.tickRidden, getRiddenInput and executeRidersJump.
@@ -373,4 +438,14 @@ impl Vehicle {
 
 fn wrap(d: f32) -> f32 {
     (d + 180.0).rem_euclid(360.0) - 180.0
+}
+
+/// Mth.sin: the table's value (65536 steps to a turn), not the exact sine.
+fn mth_sin(d: f64) -> f32 {
+    (((d * 10430.378350470453) as i64 & 65535) as f64 / 10430.378350470453).sin() as f32
+}
+
+/// Mth.cos.
+fn mth_cos(d: f64) -> f32 {
+    (((d * 10430.378350470453 + 16384.0) as i64 & 65535) as f64 / 10430.378350470453).sin() as f32
 }
