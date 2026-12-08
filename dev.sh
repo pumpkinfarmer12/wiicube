@@ -7,6 +7,7 @@
 #   dev.sh package          all of that, and an SD card's contents in sdcard/ (this is build.sh)
 #   dev.sh package bare     without the packs, in release/: the only kind to give to others
 #   dev.sh installer        the installer, with that app in it, in release/ (after package bare)
+#   dev.sh installer windows|linux   the same for Windows or Linux, made on this computer
 #   dev.sh shaders          compile shaders/ again (only after changing them)
 #   dev.sh run [fast]       (re)start the app in Cemu; fast: with its recompiler
 #   dev.sh pad [ms] x ly=1  hold GamePad buttons and sticks in a demo build
@@ -105,6 +106,63 @@ build() { # [demo | strict]
     || fail "the program was built, but not made into an RPX"
 }
 
+# dev.sh installer windows|linux: the installer for another computer, made on this one, zipped in release/.
+# Windows needs MinGW-w64 (brew install mingw-w64); Linux needs Zig and cargo-zigbuild (brew install zig;
+# cargo install cargo-zigbuild), and runs on glibc 2.17 and later. Some crates name the folder they were
+# built in where --remap-path-prefix doesn't reach, so it's built from a copy in a neutral folder.
+other_installer() {
+  case "$1" in
+    windows) T=x86_64-pc-windows-gnu; how=build; glibc=
+      need x86_64-w64-mingw32-gcc "MinGW-w64 (brew install mingw-w64)" PATH
+      export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc ;;
+    linux) T=x86_64-unknown-linux-gnu; how=zigbuild; glibc=.2.17
+      need cargo-zigbuild "cargo-zigbuild (brew install zig; cargo install cargo-zigbuild)" PATH ;;
+  esac
+  step "Building the installer for $1"
+  [ -f "$W/package/icon.ico" ] || python3 "$W/package/art.py" "$W/package" || exit 1
+  (cd "$W/installer" && rustup target add "$T" > /dev/null) || exit 1
+  SRC="${TMPDIR:-/tmp}/wiicube-installer-src"; OUT="${TMPDIR:-/tmp}/wiicube-installer-target"
+  rm -rf "$SRC" && mkdir -p "$SRC" || exit 1
+  rsync -a --exclude target --exclude .git --exclude .local --exclude .env --exclude .tools --exclude packs \
+    --exclude sdcard --exclude '*.app' "$W/" "$SRC/" || exit 1
+  REAL=$(cd "$SRC" && pwd -P)
+  flags=$(printf '%s\037%s\037%s' "--remap-path-prefix=$HOME=~" "--remap-path-prefix=$REAL=." "--remap-path-prefix=$SRC=.")
+  (cd "$SRC/installer" && CARGO_PROFILE_RELEASE_STRIP=symbols CARGO_ENCODED_RUSTFLAGS="$flags" \
+    cargo $how --release --locked --target "$T$glibc" --target-dir "$OUT") || exit 1
+  rm -rf "$SRC"
+  BIN="$OUT/$T/release/wiicube-installer"; [ "$1" = windows ] && BIN="$BIN.exe"
+  for word in "$(basename "$HOME")" "$HOME"; do
+    ! LC_ALL=C grep -qi -- "$word" "$BIN" || fail "$word is still in $BIN; look before sharing it"
+  done
+  NAME="WiiCube for $([ "$1" = windows ] && echo Windows || echo Linux)"; DIR="${TMPDIR:-/tmp}/$NAME"
+  rm -rf "$DIR" && mkdir -p "$DIR" || exit 1
+  cp "$W/package/READ ME.txt" "$W/package/MICROSOFT SIGN-IN.txt" "$DIR/" || exit 1
+  python3 "$W/tools/licenses.py" "$DIR/LICENSES.txt" "$RUST" installer --target="$T" || exit 1
+  cd "${TMPDIR:-/tmp}" || exit 1
+  if [ "$1" = windows ]; then
+    cp "$BIN" "$DIR/WiiCube Installer.exe" && rm -f "$W/release/WiiCube-Windows.zip" \
+      && zip -9 -qr -X "$W/release/WiiCube-Windows.zip" "$NAME" || exit 1
+    echo "Done: $W/release/WiiCube-Windows.zip"
+  else
+    # An app for the desktop's menu: the program, its icon, and a launcher that Add to menu.sh puts in place.
+    cp "$BIN" "$DIR/wiicube-installer" && cp "$W/package/icon.png" "$DIR/wiicube-installer.png" || exit 1
+    printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Name=WiiCube Installer' \
+      'Comment=Puts WiiCube on a Wii U SD card' 'Exec=wiicube-installer' 'Icon=wiicube-installer' \
+      'Categories=Game;Utility;' 'StartupWMClass=wiicube-installer' > "$DIR/wiicube-installer.desktop"
+    printf '%s\n' '#!/bin/sh' '# Adds WiiCube Installer to the app menu, run from where it is now.' \
+      'here=$(cd "$(dirname "$0")" && pwd)' 'apps="${XDG_DATA_HOME:-$HOME/.local/share}"' \
+      'mkdir -p "$apps/applications" "$apps/icons/hicolor/128x128/apps" || exit 1' \
+      'cp "$here/wiicube-installer.png" "$apps/icons/hicolor/128x128/apps/" || exit 1' \
+      'sed "s|^Exec=.*|Exec=\"$here/wiicube-installer\"|" "$here/wiicube-installer.desktop" > "$apps/applications/wiicube-installer.desktop" || exit 1' \
+      'echo "WiiCube Installer is in the app menu."' > "$DIR/Add to menu.sh"
+    chmod +x "$DIR/wiicube-installer" "$DIR/Add to menu.sh"
+    rm -f "$W/release/WiiCube-Linux.tar.gz" && COPYFILE_DISABLE=1 tar --uid 0 --gid 0 --uname root --gname root --no-xattrs --no-mac-metadata \
+      -czf "$W/release/WiiCube-Linux.tar.gz" "$NAME" || exit 1
+    echo "Done: $W/release/WiiCube-Linux.tar.gz"
+  fi
+  rm -rf "$DIR"
+}
+
 case "$1" in
 setup) setup ;;
 packs) setup; packs ;;
@@ -133,6 +191,7 @@ package)
 installer)
   # Players run this: it makes the packs from their own Minecraft and writes the card (installer/).
   [ -f "$W/release/wiiu/apps/wiicube/wiicube.wuhb" ] || fail "no app to put in it yet: dev.sh package bare"
+  case "$2" in windows|linux) other_installer "$2"; exit ;; ?*) fail "installer for what? windows or linux" ;; esac
   step "Building the installer"
   # (Source paths go into panic messages; a home folder is usually named after somebody.)
   # (The folder may have spaces in it: the flags go one per unit separator.)

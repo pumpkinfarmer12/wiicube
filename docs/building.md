@@ -48,8 +48,12 @@ whether a newer release is out, and only says so; offline it says nothing.
 
 The installer is in `installer/`. Without a window: `wiicube-installer --card PATH` or `--wiiu ADDRESS`, with
 `--minecraft PATH` if needed, or `--list` to see what it finds. For testing: `WIICUBE_FTP_PORT` (another port),
-`WIICUBE_THEME=light|dark`, `WIICUBE_DEST=wifi`. On Windows, build it there with `cargo build --release` in `installer/`, with
-`WIICUBE_WUHB` set to the `wiicube.wuhb` from `release/` (nobody has tried that yet).
+`WIICUBE_THEME=light|dark`, `WIICUBE_DEST=wifi`.
+
+From a Mac, `./dev.sh installer windows` and `./dev.sh installer linux` make `release/WiiCube-Windows.zip` and
+`release/WiiCube-Linux.tar.gz` (x86-64; Linux with glibc 2.17 or later). They need MinGW-w64, and Zig with
+cargo-zigbuild (`brew install mingw-w64 zig`, `cargo install cargo-zigbuild`). The Linux one comes with
+`Add to menu.sh`, which puts it in the desktop's app menu.
 
 ## How it works
 

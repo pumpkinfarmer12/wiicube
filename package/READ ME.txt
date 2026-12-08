@@ -8,7 +8,8 @@ with that account signed in, alone or on any server. To sign in, once: see MICRO
 
 1. Plug in the SD card and open WiiCube Installer: it finds your Minecraft (play 26.3 once in the
    launcher first) and the card, makes the game files from your own copy, and writes about 500 MB.
-   On a Mac the first time: right-click it, then Open.
+   On a Mac the first time: right-click it, then Open. On Windows, if it warns: More info, Run anyway.
+   On Linux: run wiicube-installer; Add to menu.sh puts it in the app menu.
    Rather not take the card out? Choose "In the Wii U, over Wi-Fi": it needs Aroma's FTPiiU plugin,
    finds the console on your network by itself, and takes a few minutes.
    No installer? Copy two folders onto the SD card instead:

@@ -37,7 +37,7 @@ fn main() {
         std::process::exit(command(&args));
     }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_title("WiiCube Installer").with_inner_size([WIDTH, HEIGHT]).with_resizable(false),
+        viewport: egui::ViewportBuilder::default().with_title("WiiCube Installer").with_app_id("wiicube-installer").with_inner_size([WIDTH, HEIGHT]).with_resizable(false),
         ..Default::default()
     };
     // eframe puts its own logo in the Dock and taskbar unless given one. Windows and Linux get
