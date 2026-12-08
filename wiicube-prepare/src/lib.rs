@@ -533,6 +533,8 @@ pub fn make(resources: &Path, out: &Path) {
                 "scaffolding" => 8,
                 "bubble_column" if is("drag", "true") => 11,
                 "bubble_column" => 10,
+                // A geyser going (PotentSulfurBlock's LAUNCH_ENTITY_TICKER, on the client too).
+                "potent_sulfur" if is("potent_sulfur_state", "erupting") || is("potent_sulfur_state", "continuous") => 21,
                 n if n.ends_with("rail") => {
                     let shapes = ["north_south", "east_west", "ascending_east", "ascending_west", "ascending_north", "ascending_south", "south_east", "south_west", "north_west", "north_east"];
                     24 + shapes.iter().position(|w| is("shape", w)).unwrap_or(0) as u8

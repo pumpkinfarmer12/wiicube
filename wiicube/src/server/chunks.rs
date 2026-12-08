@@ -92,7 +92,10 @@ pub fn start(folder: PathBuf, generator: OverworldGenerator, biomes: BiomeIds) -
     crate::sys::thread("chunks")
         .stack_size(1 << 20)
         .spawn(move || {
-            crate::sys::place(crate::sys::Core::Workers, 18);
+            // Below the meshers: a chunk made is no use until it is meshed, and the meshers wait
+            // for chunks anyway. (Cafe OS gives a core to the first thread by priority, for as
+            // long as it wants it.)
+            crate::sys::place(crate::sys::Core::Workers, 21);
             let mut worker = Worker {
                 generator: generator.worker(),
                 protos: HashMap::new(),
@@ -102,13 +105,31 @@ pub fn start(folder: PathBuf, generator: OverworldGenerator, biomes: BiomeIds) -
                 folder,
                 biomes,
                 registry: generator.data().registry(),
+                asked,
+                wanted: Vec::new(),
+                made: Made { said: Some(std::time::Instant::now()), ..Made::default() },
             };
-            worker.run(asked, tell);
-            println!("single player: the chunk thread has stopped");
+            worker.run(tell);
+            crate::say!("single player: the chunk thread has stopped");
         })
         .expect("chunk thread");
     (ask, told)
 }
+
+/// How chunk making goes, for the log.
+#[derive(Default)]
+struct Made {
+    protos: u32,
+    decorated: u32,
+    read: u32,
+    /// Since the last line.
+    seconds: f32,
+    said: Option<std::time::Instant>,
+    first: bool,
+}
+
+/// Why a chunk wasn't finished.
+const LEFT: &str = "the world was left";
 
 struct Worker {
     generator: horizon_world::worldgen::generator::GeneratorWorker,
@@ -121,68 +142,120 @@ struct Worker {
     folder: PathBuf,
     biomes: BiomeIds,
     registry: &'static BlockRegistry,
+    asked: Receiver<Ask>,
+    /// What the server wants, the nearest last.
+    wanted: Vec<(i32, i32)>,
+    made: Made,
 }
 
 impl Worker {
-    fn run(&mut self, asked: Receiver<Ask>, tell: Sender<Got>) {
-        let mut wanted: Vec<(i32, i32)> = Vec::new();
+    fn run(&mut self, tell: Sender<Got>) {
         loop {
-            let next = if wanted.is_empty() {
+            let next = if self.wanted.is_empty() {
                 // The server has gone (its world was left): so does this. Going round again instead
                 // would take the workers' cores from the mesher for good.
-                match asked.recv() {
+                match self.asked.recv() {
                     Ok(ask) => Some(ask),
                     Err(_) => return,
                 }
             } else {
-                asked.try_recv().ok()
+                self.asked.try_recv().ok()
             };
             if let Some(ask) = next {
                 let _work = crate::sys::work();
-                match ask {
-                    Ask::Want(list) => wanted = list.into_iter().rev().collect(),
-                    Ask::Save(x, z, root, let_go) => {
-                        if let Some(root) = root
-                            && let Err(e) = self.write(x, z, &root)
-                        {
-                            let _ = tell.send(Got::Failed(format!("saving chunk {x} {z}: {e}")));
-                        }
-                        if let_go {
-                            self.held.remove(&(x, z));
-                        }
-                    }
-                    Ask::Flush(said) => {
-                        for region in self.regions.values() {
-                            let _ = region.sync();
-                        }
-                        let _ = said.send(());
-                    }
-                }
+                self.hear(ask);
                 continue;
             }
-            let Some((x, z)) = wanted.pop() else { continue };
+            if self.asked.alone() {
+                return;
+            }
+            let Some((x, z)) = self.wanted.pop() else { continue };
             if self.held.contains(&(x, z)) {
                 continue;
             }
             let _work = crate::sys::work();
+            let started = std::time::Instant::now();
             let column = match self.read(x, z) {
-                Ok(Some(column)) => Ok(column),
+                Ok(Some(column)) => {
+                    self.made.read += 1;
+                    Ok(column)
+                }
                 Ok(None) => self.finish(x, z),
                 Err(e) => Err(e),
             };
+            self.made.seconds += started.elapsed().as_secs_f32();
             match column {
                 Ok(column) => {
+                    if !std::mem::replace(&mut self.made.first, true) {
+                        crate::say!("single player: the first chunk took {:.1} s", started.elapsed().as_secs_f32());
+                    }
                     self.held.insert((x, z));
                     if tell.send(Got::Chunk(x, z, Box::new(column))).is_err() {
                         return;
                     }
                 }
+                Err(e) if e == LEFT => return,
                 Err(e) => {
                     let _ = tell.send(Got::Failed(format!("chunk {x} {z}: {e}")));
                 }
             }
             self.forget_far(x, z);
+            self.tell_progress();
         }
+    }
+
+    /// Does what the server asks.
+    fn hear(&mut self, ask: Ask) {
+        match ask {
+            Ask::Want(list) => self.wanted = list.into_iter().rev().collect(),
+            Ask::Save(x, z, root, let_go) => {
+                if let Some(root) = root
+                    && let Err(e) = self.write(x, z, &root)
+                {
+                    crate::say!("single player: saving chunk {x} {z}: {e}");
+                }
+                if let_go {
+                    self.held.remove(&(x, z));
+                }
+            }
+            Ask::Flush(said) => {
+                for region in self.regions.values() {
+                    let _ = region.sync();
+                }
+                let _ = said.send(());
+            }
+        }
+    }
+
+    /// Between the pieces of a chunk being made (which may take seconds on the console): what the
+    /// server asks is done at once (it waits for saves), the HOME menu is let in, and leaving
+    /// stops it.
+    fn between(&mut self) -> Result<(), String> {
+        crate::sys::breathe();
+        while let Ok(ask) = self.asked.try_recv() {
+            self.hear(ask);
+        }
+        if self.asked.alone() { Err(LEFT.into()) } else { Ok(()) }
+    }
+
+    /// Every 10 s while chunks are made: how many, and how long they take.
+    fn tell_progress(&mut self) {
+        let now = std::time::Instant::now();
+        let said = *self.made.said.get_or_insert(now);
+        if now.duration_since(said).as_secs() < 10 {
+            return;
+        }
+        let m = &self.made;
+        crate::say!(
+            "single player: {} chunks made ({} decorated), {} read, in {:.1} s of the last {:.0}; {} wanted",
+            m.protos,
+            m.decorated,
+            m.read,
+            m.seconds,
+            now.duration_since(said).as_secs_f32(),
+            self.wanted.len()
+        );
+        self.made = Made { said: Some(now), first: true, ..Made::default() };
     }
 
     fn region(&mut self, x: i32, z: i32, create: bool) -> std::io::Result<Option<&mut RegionFile>> {
@@ -225,10 +298,13 @@ impl Worker {
             }
             for (mx, mz) in around(nx, nz) {
                 if !self.protos.contains_key(&(mx, mz)) {
+                    self.between()?;
                     let proto = self.generator.generate_proto(ChunkPos::new(mx, mz)).map_err(|e| e.to_string())?;
                     self.protos.insert((mx, mz), proto);
+                    self.made.protos += 1;
                 }
             }
+            self.between()?;
             let mut taken = around(nx, nz).map(|k| self.protos.remove(&k));
             if taken.iter().any(Option::is_none) {
                 return Err("a neighbour went missing".into());
@@ -239,6 +315,7 @@ impl Worker {
                 self.protos.insert(k, proto);
             }
             result.map_err(|e| e.to_string())?;
+            self.made.decorated += 1;
         }
         let proto = self.protos.remove(&(x, z)).ok_or("no chunk made")?;
         self.done.insert((x, z));

@@ -103,10 +103,10 @@ pub fn breathe() {
     g.1 += 1;
 }
 
-/// Lets nobody begin anything, and waits until everybody has finished what they were at; false if
-/// somebody hasn't by then.
+/// Lets nobody begin anything, and waits until everybody has finished what they were at (or
+/// breathes); false if somebody hasn't within 3 s.
 pub fn rest() -> bool {
-    let until = Instant::now() + Duration::from_millis(1500);
+    let until = Instant::now() + Duration::from_millis(3000);
     let mut g = GATE.0.lock().unwrap();
     g.0 = false;
     while g.1 > 0 {
@@ -159,7 +159,9 @@ pub fn start() {
         say!("moved {moved} files from wiiu/horizon");
     }
     let _ = thread("log").spawn(move || {
-        place(Core::Workers, 24);
+        // Above every busy thread: it mostly waits, and a log that stops when the cores are busy
+        // tells nothing about what kept them busy.
+        place(Core::Workers, 12);
         let _ = fs::create_dir_all(FOLDER);
         let path = format!("{FOLDER}/log.txt");
         // The last run's is kept: after a freeze, that is the one that tells.

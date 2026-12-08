@@ -751,6 +751,63 @@ impl Player {
     }
 
     /// LivingEntity.floatInLiquidWhileRidden.
+    /// PotentSulfurBlockEntity's LAUNCH_ENTITY_TICKER, which the client runs for its own player
+    /// after the entities' ticks: every erupting geyser whose plume holds the player pushes it up.
+    pub fn geysers(&mut self, world: &World, blocks: &Blocks, models: &Models) {
+        let passable = |x, y, z| blocks.collision(world.state(x, y, z).unwrap_or(0)).is_empty();
+        let source = |x, y, z| {
+            let f = models.look(world.state(x, y, z).unwrap_or(0)).fluid;
+            f.is_water() && !f.falls() && f.0 >> 2 & 15 == 8
+        };
+        let bb = self.bounds();
+        let lo = bb.min.map(|v| v.floor() as i32);
+        let hi = bb.max.map(|v| v.ceil() as i32 - 1);
+        for x in lo[0]..=hi[0] {
+            for z in lo[2]..=hi[2] {
+                // A plume reaches at most 6 × 4 blocks above its block.
+                for y in lo[1] - 26..=hi[1] {
+                    let Some(state) = world.state(x, y, z) else { continue };
+                    if blocks.get(state).odd != Odd::Geyser {
+                        continue;
+                    }
+                    // findNoxiousGasSourceBlock: the top of the water over it, up to four deep.
+                    let mut top = None;
+                    for up in y + 1..=y + 5 {
+                        if !passable(x, up, z) {
+                            break;
+                        }
+                        if !source(x, up, z) {
+                            top = Some(up);
+                            break;
+                        }
+                    }
+                    let Some(top) = top else { continue };
+                    let deep = top - y - 1;
+                    // getUnobstructedBlockCount.
+                    let clear = (0..6 * deep).find(|&k| !passable(x, y + 1 + k, z)).unwrap_or(6 * deep);
+                    // The block above, stretched up by clear - 1 (down by one when nothing is clear).
+                    let (bottom, roof) = if clear >= 1 { (y + 1, y + 1 + clear) } else { (y, y + 2) };
+                    let inside = bb.min[0] < f64::from(x + 1)
+                        && bb.max[0] > f64::from(x)
+                        && bb.min[2] < f64::from(z + 1)
+                        && bb.max[2] > f64::from(z)
+                        && bb.min[1] < f64::from(roof)
+                        && bb.max[1] > f64::from(bottom);
+                    if !inside {
+                        continue;
+                    }
+                    // Entity.checkFallDistanceAccumulation.
+                    if self.vel[1] > -0.5 && self.fall > 1.0 {
+                        self.fall = 1.0;
+                    }
+                    if !self.flying && self.vel[1] < f64::from(0.3f32) + f64::from(deep) * 0.1 {
+                        self.vel[1] += f64::from(0.2f32);
+                    }
+                }
+            }
+        }
+    }
+
     pub fn float(&mut self) {
         if self.wet > 0.4 {
             self.vel[1] += f64::from(0.04f32);

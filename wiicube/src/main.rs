@@ -946,6 +946,10 @@ fn main() {
                     if playing {
                         left = true;
                         game.hang_up();
+                        // Java's "Saving world" until the built-in server has stopped.
+                        if front.alone {
+                            front.show(Page::Saving);
+                        }
                     } else {
                         // Still connecting: let it come to nothing.
                         left = true;
@@ -1308,6 +1312,10 @@ fn main() {
                 game.stats.draw(c);
             } else if menu_open && game.credits.is_none() {
                 front.draw(c, &config, playing);
+            } else if playing && game.terrain_loading() {
+                // LevelLoadingScreen: until the chunk the player stands in is there.
+                c.rect(0.0, 0.0, ui::WIDTH, ui::HEIGHT, [0, 0, 0, 200]);
+                c.centred("Loading terrain...", ui::HEIGHT / 2.0 - 30.0, [255, 255, 255, 255]);
             }
             if let Some((keyboard, what)) = &typing {
                 if matches!(what, Typing::Chat) {

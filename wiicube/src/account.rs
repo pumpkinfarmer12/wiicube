@@ -278,9 +278,9 @@ fn through(app: &str, tell: &dyn Fn(Step) -> bool) -> Result<Option<Account>, St
     let a = stubborn(|| form(&format!("{MICROSOFT}/devicecode"), &[("client_id", app), ("scope", SCOPE)]))?.json();
     let (Some(code), Some(device)) = (text(&a, "user_code"), text(&a, "device_code")) else { return Err(refused(&a)) };
     let link = text(&a, "verification_uri").unwrap_or_else(|| "https://www.microsoft.com/link".into());
-    // The page takes the code from its address.
-    let scan = format!("{link}?otc={code}");
-    let picture = qrcodegen::QrCode::encode_text(&scan, qrcodegen::QrCodeEcc::Medium).map_err(|e| e.to_string())?;
+    // Only the page: Microsoft doesn't support the code in its address, so the code is typed. A
+    // shorter address is also a coarser picture, easier to scan.
+    let picture = qrcodegen::QrCode::encode_text(&link, qrcodegen::QrCodeEcc::Medium).map_err(|e| e.to_string())?;
     let side = picture.size() as usize;
     let squares = (0..side * side).map(|i| picture.get_module((i % side) as i32, (i / side) as i32)).collect();
     let until = Instant::now() + Duration::from_secs(a["expires_in"].as_u64().unwrap_or(900));

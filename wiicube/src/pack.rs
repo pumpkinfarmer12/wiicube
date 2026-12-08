@@ -257,6 +257,8 @@ pub enum Odd {
     Portal,
     /// Which way it goes (RailShape).
     Rail(u8),
+    /// Potent sulfur erupting: a geyser.
+    Geyser,
 }
 
 /// How a block state behaves: its light, how hard it is to break, how slippery, its shapes.
@@ -1013,6 +1015,7 @@ impl Pack {
                     n @ 12..16 => Odd::Bed(n - 12),
                     n @ 16..20 => Odd::Straw(n - 16),
                     20 => Odd::Portal,
+                    21 => Odd::Geyser,
                     n @ 24..34 => Odd::Rail(n - 24),
                     n => [Odd::No, Odd::Slime, Odd::Springy, Odd::No, Odd::Honey, Odd::Web, Odd::Berries, Odd::Snow, Odd::Scaffold, Odd::ScaffoldFloor, Odd::BubblesUp, Odd::BubblesDown][n as usize % 12],
                 },

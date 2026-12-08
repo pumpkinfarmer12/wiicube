@@ -38,6 +38,8 @@ pub enum Page {
     Connecting,
     /// The server sends the player elsewhere.
     Reconfiguring,
+    /// Single player's world being left.
+    Saving,
     /// Why there is no connection.
     Lost(String),
     /// What killed the player.
@@ -261,7 +263,7 @@ fn draw_account(c: &mut Canvas) {
             let x = mid - 8.0;
             c.text("Scan this with your phone, or open", x, 52.0, GREY);
             c.text(&code.link, x, 64.0, WHITE);
-            c.text("on a phone or computer and type", x, 84.0, GREY);
+            c.text("on a phone or computer, and type", x, 84.0, GREY);
             c.scaled(x, 98.0, 3.0, 0.0, |c| c.text(&code.code, 0.0, 0.0, [255, 255, 85, 255]));
             c.text("Then sign in there. Your password", x, 134.0, GREY);
             c.text("never goes through this console.", x, 144.0, GREY);
@@ -495,6 +497,7 @@ impl Front {
             }
             Page::Reconfiguring => add(Id::Leave, mid - 100.0, HEIGHT / 2.0 + 24.0, 200.0, "Disconnect".into(), Look::Button),
             Page::Connecting => add(Id::Leave, mid - 100.0, HEIGHT / 2.0 + 24.0, 200.0, "Cancel".into(), Look::Button),
+            Page::Saving => {}
             Page::Mode => {
                 let y = (HEIGHT / 4.0 + 48.0).floor();
                 add(Id::Survival, mid - 100.0, y, 200.0, "Survival".into(), Look::Button);
@@ -696,7 +699,7 @@ impl Front {
         if c.b || (c.plus && self.page == Page::Pause) {
             match self.page {
                 Page::Pause => return Some(Wish::Resume),
-                Page::Title | Page::Connecting | Page::Reconfiguring | Page::Dead { .. } => {}
+                Page::Title | Page::Connecting | Page::Reconfiguring | Page::Saving | Page::Dead { .. } => {}
                 Page::Lost(_) => {
                     self.show(Page::Title);
                     self.open(Page::Servers);
@@ -877,6 +880,7 @@ impl Front {
             }
             Page::Account => draw_account(c),
             Page::Reconfiguring => c.centred("Reconfiguring...", HEIGHT / 2.0 - 30.0, WHITE),
+            Page::Saving => c.centred("Saving world", HEIGHT / 2.0 - 30.0, WHITE),
             Page::Mode => {
                 let grey = [160, 160, 160, 255];
                 c.centred("The same world either way: choose how to play it.", (HEIGHT / 4.0 + 20.0).floor(), grey);

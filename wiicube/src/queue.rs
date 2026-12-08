@@ -125,6 +125,11 @@ impl<T> Receiver<T> {
         self.0.lock().next().ok_or(Gone)
     }
 
+    /// Whether nobody can send any more.
+    pub fn alone(&self) -> bool {
+        self.0.lock().senders == 0
+    }
+
     /// What is there already.
     pub fn try_iter(&self) -> impl Iterator<Item = T> + '_ {
         std::iter::from_fn(|| self.try_recv().ok())

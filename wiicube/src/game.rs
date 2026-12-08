@@ -355,6 +355,11 @@ impl Game {
         self.new_level();
     }
 
+    /// Joined, and waiting to be put somewhere or for the chunk the player stands in there.
+    pub fn terrain_loading(&self) -> bool {
+        self.outbox.is_some() && !self.loaded_sent
+    }
+
     /// A new level (joining, respawning, another dimension): wait for it to load again.
     pub fn new_level(&mut self) {
         self.loaded_sent = false;
@@ -627,6 +632,9 @@ impl Game {
             None => {
                 let was = player.bounds();
                 player.tick(input, world, blocks, models);
+                if self.game_mode != 3 && !self.dead {
+                    player.geysers(world, blocks, models);
+                }
                 // LivingEntity.checkAutoSpinAttack: whom it meets throws it back.
                 if player.spin > 0
                     && let Ok(around) = entities.lock()

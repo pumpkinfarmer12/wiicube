@@ -93,16 +93,16 @@ pub fn start(folder: String, me: (String, u128), view: i8, given: Arc<Given>, cr
                     data
                 }
                 Err(e) => {
-                    println!("single player: {e}");
+                    crate::say!("single player: {e}");
                     out.config(configuration::Clientbound::Disconnect(configuration::Disconnect { reason: Tag::String(JavaString::from(format!("This world can't be opened: {e}").as_str())) }));
                     return;
                 }
             };
-            println!("single player: world data read in {:.1} s", started.elapsed().as_secs_f32());
+            crate::say!("single player: world data read in {:.1} s", started.elapsed().as_secs_f32());
             let mut server = match Server::open(data, &folder, me, view, creative) {
                 Ok(server) => server,
                 Err(e) => {
-                    println!("single player: {e}");
+                    crate::say!("single player: {e}");
                     out.config(configuration::Clientbound::Disconnect(configuration::Disconnect { reason: Tag::String(JavaString::from(format!("This world can't be opened: {e}").as_str())) }));
                     return;
                 }
@@ -114,7 +114,7 @@ pub fn start(folder: String, me: (String, u128), view: i8, given: Arc<Given>, cr
             server.close_menu(&out);
             server.closed(0, &out);
             server.save_all(true);
-            println!("single player: stopped ({})", result.err().unwrap_or_else(|| "left".into()));
+            crate::say!("single player: stopped ({})", result.err().unwrap_or_else(|| "left".into()));
             if let Ok(mut k) = KEPT.lock() {
                 *k = Some(server.data);
             }
@@ -217,15 +217,15 @@ impl Data {
         }
         let loot = loot::Tables::load(&dir.join("loot.txt"));
         if loot.is_empty() {
-            println!("single player: no loot.txt in the world data: blocks drop nothing (make the packs again)");
+            crate::say!("single player: no loot.txt in the world data: blocks drop nothing (make the packs again)");
         }
         let recipes = recipes::Recipes::load(&dir.join("recipes.txt"), &item_ids);
         if recipes.len() == 0 {
-            println!("single player: no recipes.txt in the world data: nothing can be crafted (make the packs again)");
+            crate::say!("single player: no recipes.txt in the world data: nothing can be crafted (make the packs again)");
         }
         let fuels = furnace::Fuels::load(&dir.join("fuel.txt"), &item_ids);
         if fuels.len() == 0 {
-            println!("single player: no fuel.txt in the world data: nothing burns in furnaces (make the packs again)");
+            crate::say!("single player: no fuel.txt in the world data: nothing burns in furnaces (make the packs again)");
         }
         Ok(Data { registry, flags, behaviours, generator, config, items, item_ids, biomes, overworld, air, damage_types, enchantments, foods, loot, recipes, fuels, given })
     }
@@ -367,13 +367,15 @@ impl Server {
             }
         }
         let generator = OverworldGenerator::new(data.generator.clone(), seed).map_err(|e| e.to_string())?;
+        let searched = Instant::now();
         let spawn_column = generator.spawn_position().unwrap_or([0, 0]);
+        crate::say!("single player: spawn search {:.1} s", searched.elapsed().as_secs_f32());
         let biome_ids = Arc::new(data.biomes.iter().enumerate().map(|(i, n)| (n.clone(), i as u8)).collect());
         let (ask, got) = chunks::start(folder.clone(), generator, biome_ids);
         if spawn.is_none() {
             player.pos = [f64::from(spawn_column[0]) + 0.5, f64::MIN, f64::from(spawn_column[1]) + 0.5];
         }
-        println!("single player: world {} (seed {seed})", folder.display());
+        crate::say!("single player: world {} (seed {seed})", folder.display());
         // Left dead: alive again where the world begins.
         if player.health <= 0.0 {
             (player.health, player.food) = (20.0, FoodData::default());
@@ -418,12 +420,27 @@ impl Server {
         let mut next = Instant::now() + tick;
         let mut last_keep_alive = Instant::now();
         let mut last_save = Instant::now();
+        // For the log: how the ticks keep up.
+        let (mut told, mut ticks, mut slowest, mut heard) = (Instant::now(), 0u32, Duration::ZERO, 0u32);
         loop {
+            if told.elapsed() >= Duration::from_secs(30) {
+                crate::say!(
+                    "single player: {ticks} ticks in {:.0} s (slowest {} ms), {heard} packets heard; {} chunks held, player at {:.0} {:.0} {:.0}",
+                    told.elapsed().as_secs_f32(),
+                    slowest.as_millis(),
+                    self.chunks.len(),
+                    self.player.pos[0],
+                    self.player.pos[1].max(-9999.0),
+                    self.player.pos[2]
+                );
+                (told, ticks, slowest, heard) = (Instant::now(), 0, Duration::ZERO, 0);
+            }
             match inbox.recv_timeout(next.saturating_duration_since(Instant::now())) {
                 Ok(body) if body.is_empty() => return Ok(()),
                 Ok(body) => {
                     let _work = sys::work();
                     self.heard(&body, out);
+                    heard += 1;
                     continue;
                 }
                 Err(RecvTimeoutError::Disconnected) => return Ok(()),
@@ -434,7 +451,9 @@ impl Server {
             if next < Instant::now() {
                 next = Instant::now() + tick;
             }
+            let started = Instant::now();
             self.tick(out);
+            (ticks, slowest) = (ticks + 1, slowest.max(started.elapsed()));
             if last_keep_alive.elapsed() > Duration::from_secs(10) {
                 last_keep_alive = Instant::now();
                 out.play(play::Clientbound::KeepAlive(configuration::KeepAlive { id: self.time }));
@@ -568,7 +587,7 @@ impl Server {
                     column.dirty = false;
                     self.chunks.insert((x, z), *column);
                 }
-                Got::Failed(e) => println!("single player: {e}"),
+                Got::Failed(e) => crate::say!("single player: {e}"),
             }
         }
         self.place_player(out);
@@ -1908,7 +1927,7 @@ impl Server {
             let _ = done.recv_timeout(Duration::from_secs(30));
         }
         if let Err(e) = write_level(&self.folder.join("level.dat"), self) {
-            println!("single player: saving level.dat: {e}");
+            crate::say!("single player: saving level.dat: {e}");
         }
     }
 }
