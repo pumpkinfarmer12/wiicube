@@ -51,7 +51,7 @@ fn launcher_assets(
     let checksum = crate::hex(&<sha1::Sha1 as sha1::Digest>::digest(&bytes));
     if checksum != sha1 && !lock.asset_index_accepted(&checksum) {
         log(&format!(
-            "{} is an asset index Horizon does not know yet (sha1 {checksum}); Mojang may have \
+            "{} is an asset index this tool does not know yet (sha1 {checksum}); Mojang may have \
              republished it. Using it: every file is still checked against its own SHA-1.",
             index.display()
         ));
