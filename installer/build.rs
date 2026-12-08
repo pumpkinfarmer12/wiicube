@@ -34,6 +34,18 @@ fn main() {
     println!("cargo:rerun-if-changed={}", wuhb.display());
     println!("cargo:rerun-if-changed={}", horizon.join("mods").display());
     println!("cargo:rerun-if-changed={}", horizon.join("research-lock.json").display());
+
+    // On Windows the .exe carries its icon (package/art.py draws icon.ico), for Explorer and the taskbar.
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        let ico = repo.join("package/icon.ico");
+        if !ico.is_file() {
+            panic!("no package/icon.ico: run `python3 package/art.py package`");
+        }
+        let rc = PathBuf::from(env::var("OUT_DIR").unwrap()).join("icon.rc");
+        fs::write(&rc, format!("1 ICON \"{}\"\n", ico.display().to_string().replace('\\', "/"))).unwrap();
+        embed_resource::compile(&rc, embed_resource::NONE).manifest_optional().unwrap();
+        println!("cargo:rerun-if-changed={}", ico.display());
+    }
 }
 
 fn walk(base: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) {

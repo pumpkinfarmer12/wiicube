@@ -40,6 +40,16 @@ fn main() {
         viewport: egui::ViewportBuilder::default().with_title("WiiCube Installer").with_inner_size([WIDTH, HEIGHT]).with_resizable(false),
         ..Default::default()
     };
+    // Windows and Linux show it on the taskbar; a Mac takes the app's own icon.
+    #[cfg(not(target_os = "macos"))]
+    let options = eframe::NativeOptions {
+        viewport: options.viewport.with_icon({
+            let image = icon();
+            let rgba = image.pixels.iter().flat_map(|c| c.to_srgba_unmultiplied()).collect();
+            egui::IconData { rgba, width: image.size[0] as u32, height: image.size[1] as u32 }
+        }),
+        ..options
+    };
     let started = eframe::run_native(
         "WiiCube Installer",
         options,

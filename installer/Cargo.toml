@@ -26,3 +26,6 @@ libc = "0.2"
 [profile.release]
 # The packs take a while to make; the debug build would take far longer.
 opt-level = 3
+
+[build-dependencies]
+embed-resource = "3"

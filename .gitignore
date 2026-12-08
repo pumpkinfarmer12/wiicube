@@ -3,6 +3,7 @@
 /sdcard/
 /release/
 /package/*.png
+/package/*.ico
 /package/WiiCube.icon/
 *.pack
 .local/

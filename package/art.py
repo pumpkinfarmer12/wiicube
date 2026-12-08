@@ -169,6 +169,10 @@ def word(text, cx, top, size):
 
 def png(path, w, h, at, alpha=None):
     """alpha(x, y) -> 0..255 makes an RGBA picture."""
+    open(path, "wb").write(png_data(w, h, at, alpha))
+
+
+def png_data(w, h, at, alpha=None):
     rows = []
     for y in range(h):
         row = bytearray(b"\0")
@@ -179,7 +183,7 @@ def png(path, w, h, at, alpha=None):
         rows.append(bytes(row))
     chunk = lambda kind, data: struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
     head = struct.pack(">IIBBBBB", w, h, 8, 6 if alpha else 2, 0, 0, 0)
-    open(path, "wb").write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", head) + chunk(b"IDAT", zlib.compress(b"".join(rows), 9)) + chunk(b"IEND", b""))
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", head) + chunk(b"IDAT", zlib.compress(b"".join(rows), 9)) + chunk(b"IEND", b"")
 
 
 def rounded(size, inset):
@@ -210,3 +214,15 @@ open(f"{out}/WiiCube.icon/icon.json", "w").write(
     '"shadow": {"kind": "neutral", "opacity": 0.5}, "translucency": {"enabled": false, "value": 0.5}}], '
     '"supported-platforms": {"squares": "shared"}}\n')
 png(f"{out}/mac.png", 1024, 1024, picture(1024, 1024, Block(512, 518, 290), 164), rounded(1024, 100))
+# Windows' icon (built into the installer's .exe): the same picture, its corners rounded a little,
+# drawn at each size Windows shows, every one a PNG in the .ico.
+sizes = [16, 24, 32, 48, 64, 256]
+pngs = []
+for n in sizes:
+    k = n / 128
+    pngs.append(png_data(n, n, picture(n, n, Block(64 * k, 65 * k, 37 * k), 26 * k, samples=4), rounded(n, n / 64)))
+ico, at = struct.pack("<HHH", 0, 1, len(sizes)), 6 + 16 * len(sizes)
+for n, data in zip(sizes, pngs):
+    ico += struct.pack("<BBBBHHII", n % 256, n % 256, 0, 0, 1, 32, len(data), at)
+    at += len(data)
+open(f"{out}/icon.ico", "wb").write(ico + b"".join(pngs))
