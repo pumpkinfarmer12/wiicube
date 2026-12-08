@@ -4,17 +4,22 @@ Play Minecraft: Java Edition 26.3 on your Wii U. Join Java servers on the TV or 
 
 NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.
 
-You play with a Microsoft account that owns Java Edition, on every server. Signing in needs your own app ID that
-Mojang approved ([how](package/MICROSOFT%20SIGN-IN.txt)); until then the game can't be played. Single player isn't
-ready yet.
+## Download
 
-## You need
+You need a Wii U with [Aroma](https://aroma.foryour.cafe) and a Microsoft account that owns Java Edition, with 26.3
+played once in the launcher.
 
-- A Wii U with [Aroma](https://aroma.foryour.cafe)
-- Minecraft: Java Edition, with 26.3 played once
-- A Mac or Linux computer with [Rust](https://rustup.rs), Git and Python 3 ([Windows](docs/building.md#windows))
+1. Get the installer for your computer (Mac, Windows or Linux) from
+   [Releases](https://github.com/pumpkinfarmer12/wiicube/releases/latest).
+2. Open it with the Wii U's SD card plugged in, or over Wi-Fi. It makes the game files from your own Minecraft.
+3. Start WiiCube from the Wii U Menu, sign in, and join a server.
 
-## Build
+Single player isn't in yet.
+
+## Build it yourself
+
+Needs a Mac or Linux computer with [Rust](https://rustup.rs), Git and Python 3 ([Windows](docs/building.md#windows)),
+and your own app ID for signing in ([how](package/MICROSOFT%20SIGN-IN.txt)).
 
 ```sh
 git clone https://github.com/pumpkinfarmer12/wiicube.git
@@ -22,16 +27,8 @@ cd wiicube
 ./build.sh
 ```
 
-## Install
-
-1. Copy `sdcard/wiiu/apps/wiicube` into `wiiu/apps` on the SD card.
-2. Copy `sdcard/wiiu/wiicube` into `wiiu` on the SD card.
-3. Start WiiCube from the Wii U Menu.
-
-Don't replace the card's whole `wiiu` folder. Aroma is in there.
-
-Or let the installer do it: `./dev.sh package bare && ./dev.sh installer`, then open the installer in `release/`
-([more](docs/building.md#giving-a-build-to-others)).
+Then copy `sdcard/wiiu/apps/wiicube` into `wiiu/apps` and `sdcard/wiiu/wiicube` into `wiiu` on the SD card. Don't
+replace the card's whole `wiiu` folder: Aroma is in there. [More](docs/building.md).
 
 ## More
 

@@ -40,7 +40,11 @@ HORIZON_MINECRAFT_DIR=/mnt/c/Users/NAME/AppData/Roaming/.minecraft
 This makes `release/` without the packs, and `WiiCube Installer` in it with the app inside. `LICENSES.txt` has to
 go along with it. Whoever gets it runs the installer: it makes the packs from their own Minecraft (Java comes with
 the launcher) and writes the card, keeping saves, sign-in and `config.txt`. The Mac app is signed only ad hoc, so
-the first start is right-click, Open.
+macOS asks once: System Settings, Privacy & Security, Open Anyway.
+
+For a GitHub release, `./dev.sh release` (on a Mac, with the app ID in `.env`) makes all three installers zipped in
+`release/` with `SHA256SUMS.txt`. Tag it with the installer's version, `v` first (`installer/Cargo.toml`): the
+installer's update notice compares the two.
 
 Over Wi-Fi it writes to the card in the console through Aroma's FTPiiU plugin (port 21, the card at
 `/fs/vol/external01`), and looks for the console on the local network by itself. On opening it asks GitHub

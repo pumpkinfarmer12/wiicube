@@ -8,6 +8,7 @@
 #   dev.sh package bare     without the packs, in release/: the only kind to give to others
 #   dev.sh installer        the installer, with that app in it, in release/ (after package bare)
 #   dev.sh installer windows|linux   the same for Windows or Linux, made on this computer
+#   dev.sh release          all three installers zipped in release/, with checksums (on a Mac)
 #   dev.sh shaders          compile shaders/ again (only after changing them)
 #   dev.sh run [fast]       (re)start the app in Cemu; fast: with its recompiler
 #   dev.sh pad [ms] x ly=1  hold GamePad buttons and sticks in a demo build
@@ -25,7 +26,7 @@ if [ -f "$W/.env" ]; then
 fi
 # The app looks at whether these are there at all, when it is compiled.
 [ -n "$WIICUBE_MSA_CLIENT_ID" ] || unset WIICUBE_MSA_CLIENT_ID
-unset WIICUBE_DEMO
+unset WIICUBE_DEMO WIICUBE_SINGLE_PLAYER
 
 if [ "$(uname)" = Darwin ]; then
   : "${CEMU:=/Applications/Cemu.app/Contents/MacOS/Cemu}" "${CEMU_DATA:=$HOME/Library/Application Support/Cemu}"
@@ -223,6 +224,22 @@ installer)
     cp "$BIN" "$W/release/" && python3 "$W/tools/licenses.py" "$W/release/LICENSES.txt" "$RUST" installer \
       && echo "Done: $W/release/wiicube-installer"
   fi ;;
+release)
+  # What goes on a GitHub release: the installer for each computer, zipped, and their checksums. The tag is
+  # the installer's version (installer/Cargo.toml), so its update notice works.
+  [ "$(uname)" = Darwin ] || fail "a release is made on a Mac (the Mac app can only be made there)"
+  [ -n "$WIICUBE_MSA_CLIENT_ID" ] || fail "no WIICUBE_MSA_CLIENT_ID in .env: nobody could sign in, so nobody could play"
+  sh "$0" package bare && sh "$0" installer && sh "$0" installer windows && sh "$0" installer linux || exit 1
+  step "Zipping the Mac app"
+  DIR="${TMPDIR:-/tmp}/WiiCube for Mac"; rm -rf "$DIR" && mkdir -p "$DIR" || exit 1
+  ditto "$W/release/WiiCube Installer.app" "$DIR/WiiCube Installer.app" && cp "$W/release/LICENSES.txt" \
+    "$W/package/READ ME.txt" "$W/package/MICROSOFT SIGN-IN.txt" "$DIR/" || exit 1
+  rm -f "$W/release/WiiCube-Mac.zip" && ditto -c -k --norsrc --keepParent "$DIR" "$W/release/WiiCube-Mac.zip" || exit 1
+  rm -rf "$DIR"
+  cd "$W/release" && shasum -a 256 WiiCube-Mac.zip WiiCube-Windows.zip WiiCube-Linux.tar.gz > SHA256SUMS.txt || exit 1
+  version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$W/installer/Cargo.toml" | head -1)
+  echo "Done. For the release tagged v$version, upload from release/:"
+  cat SHA256SUMS.txt | sed 's/^[0-9a-f]* */  /'; echo "  SHA256SUMS.txt" ;;
 shaders)
   need "$GLSLCOMPILER" "CafeGLSL's glslcompiler" GLSLCOMPILER
   for s in terrain:terrain dynamic:dynamic dynamic:dynamic_blocks hud:hud ui:ui; do
@@ -252,5 +269,5 @@ pad) # pad [ms] names...: plays the GamePad in a demo build (see main.rs)
   echo "$(date +%s)$$ $*" > "$CARD/pad.txt"; sleep 0.3 ;;
 log) grep -a -o '\[OSConsole\].*' "$LOG" | sed 's/\[OSConsole\] //' | grep -a -- "${2:-.}" ;;
 stop) pkill -x Cemu; echo stopped ;;
-*) sed -n 2,13p "$0" ;;
+*) sed -n 2,16p "$0" ;;
 esac

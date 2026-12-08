@@ -34,6 +34,12 @@ Cargo downloads these; they aren't in the repository. `tools/licenses.py` writes
 
 The Rust standard library, also linked in, is under MIT or Apache-2.0.
 
+## The installer
+
+The installer links the crates of `wiicube-prepare` and `horizon-prepare` and also `eframe`/`egui`, `rfd` and `ureq`
+(MIT or Apache-2.0); `LICENSES.txt` covers it too. While it runs it downloads Mojang's `server.jar` for 26.3 from
+Mojang and uses it on the player's own computer to make the game files; nothing of it is shipped.
+
 ## Used for building only
 
 `cargo-wiiu` (GPL-3.0) packs the program and CafeGLSL, which is based on Mesa, compiles the shaders. Neither is

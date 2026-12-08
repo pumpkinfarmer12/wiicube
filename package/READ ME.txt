@@ -8,7 +8,7 @@ with that account signed in, alone or on any server. To sign in, once: see MICRO
 
 1. Plug in the SD card and open WiiCube Installer: it finds your Minecraft (play 26.3 once in the
    launcher first) and the card, makes the game files from your own copy, and writes about 500 MB.
-   On a Mac the first time: right-click it, then Open. On Windows, if it warns: More info, Run anyway.
+   On a Mac, if it won't open: System Settings, Privacy & Security, Open Anyway. On Windows, if it warns: More info, Run anyway.
    On Linux: run wiicube-installer; Add to menu.sh puts it in the app menu.
    Rather not take the card out? Choose "In the Wii U, over Wi-Fi": it needs Aroma's FTPiiU plugin,
    finds the console on your network by itself, and takes a few minutes.
@@ -22,10 +22,6 @@ with that account signed in, alone or on any server. To sign in, once: see MICRO
 A newer version: run its installer again (your worlds and settings are kept). By hand: replace wiiu/apps/wiicube/wiicube.wuhb AND blocks.pack and the world folder in
 wiiu/wiicube (they belong together), and sounds.pack if it changed. Keep saves (your worlds) and
 the card's own config.txt (your servers and settings).
-
-Had it when it was called Horizon? WiiCube moves your settings and packs from wiiu/horizon by
-itself the first time it starts. Then delete wiiu/apps/horizon (the old app),
-and wiiu/horizon if it is still there.
 
 Servers behind Velocity or another proxy work, also switching between them, in online mode too.
 
