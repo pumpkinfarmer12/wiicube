@@ -16,9 +16,7 @@ with that account signed in, alone or on any server. To sign in, once: see MICRO
      wiiu/wiicube        into the card's   wiiu
    DON'T replace the card's whole "wiiu" folder: Aroma is in it, and a Mac's "Replace" deletes it.
 2. Put the card in the console and start WiiCube from the Wii U Menu.
-3. Choose Multiplayer, Add Server, type its address, then join it from the list. Or choose
-   Singleplayer: one creative world, kept in wiiu/wiicube/saves/world. The first start of it
-   takes a while.
+3. Choose Multiplayer, Add Server, type its address, then join it from the list.
 
 A newer version: run its installer again (your worlds and settings are kept). By hand: replace wiiu/apps/wiicube/wiicube.wuhb AND blocks.pack and the world folder in
 wiiu/wiicube (they belong together), and sounds.pack if it changed. Keep saves (your worlds) and

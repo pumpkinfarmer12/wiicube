@@ -232,6 +232,10 @@ pub fn tag(v: &serde_json::Value) -> Tag {
 
 const GREY: [u8; 4] = [160, 160, 160, 255];
 
+/// Single player isn't ready for the console yet: only builds that ask for it
+/// (`WIICUBE_SINGLE_PLAYER=1`, or a demo build) show it.
+pub const SINGLE_PLAYER: bool = option_env!("WIICUBE_SINGLE_PLAYER").is_some() || option_env!("WIICUBE_DEMO").is_some();
+
 /// Who is signed in, or what is to be done for it.
 fn draw_account(c: &mut Canvas) {
     let mid = (WIDTH / 2.0).floor();
@@ -396,8 +400,12 @@ impl Front {
         match &self.page {
             Page::Title => {
                 let y = (HEIGHT / 4.0 + 48.0).floor();
-                add(Id::Singleplayer, mid - 100.0, y, 200.0, "Singleplayer".into(), Look::Button);
-                add(Id::Multiplayer, mid - 100.0, y + 24.0, 200.0, "Multiplayer".into(), Look::Button);
+                if SINGLE_PLAYER {
+                    add(Id::Singleplayer, mid - 100.0, y, 200.0, "Singleplayer".into(), Look::Button);
+                    add(Id::Multiplayer, mid - 100.0, y + 24.0, 200.0, "Multiplayer".into(), Look::Button);
+                } else {
+                    add(Id::Multiplayer, mid - 100.0, y + 12.0, 200.0, "Multiplayer".into(), Look::Button);
+                }
                 add(Id::Options, mid - 100.0, y + 60.0, 98.0, "Options...".into(), Look::Button);
                 add(Id::Quit, mid + 2.0, y + 60.0, 98.0, "Quit Game".into(), Look::Button);
             }

@@ -363,9 +363,10 @@ fn main() {
     let started = Instant::now();
     let mut gfx = gfx::Gfx::init();
     gfx.acquire();
-    // Reading the card takes a while: the game's loading red meanwhile, not a black screen.
+    // Reading the card takes a while. Java's red is no good without its logo (in the game data
+    // being read): a bare red screen looks like an error. Black, as its monochrome option has it.
     for _ in 0..2 {
-        gfx.tv.begin([0.937, 0.196, 0.239]);
+        gfx.tv.begin([0.0, 0.0, 0.0]);
         gfx.swap(false);
     }
     let pack = pack::Pack::load().unwrap_or_else(|e| {
@@ -510,6 +511,7 @@ fn main() {
     *text::BINDS.write().unwrap() = Some(config.binds);
     let mut sheets = dialog::Sheets::new(words.clone());
     let mut parts = sys::Parts::default();
+    let mut last_status = proc_ui::Status::IN_FOREGROUND;
     loop {
         let status = unsafe { proc_ui::process_messages(true as _) };
         if status == proc_ui::Status::EXITING || quit {
@@ -539,12 +541,24 @@ fn main() {
             continue;
         }
         if status != proc_ui::Status::IN_FOREGROUND {
+            if status != last_status {
+                say!("system: {}", status.0);
+                last_status = status;
+            }
             continue;
         }
+        last_status = status;
         if !foreground {
+            // As on the way out: each step is in the log before it is taken.
+            say!("the screens come back");
+            sys::flush();
             gfx.acquire();
             foreground = true;
+            say!("screens taken; sound");
+            sys::flush();
             sound.wake();
+            say!("sound back");
+            sys::flush();
             sys::wake();
             // The server was silent to us, but we weren't listening either.
             net::HEARD.store(sys::seconds(), std::sync::atomic::Ordering::Relaxed);
