@@ -1,10 +1,27 @@
 Signing in with Microsoft
 
-WiiCube plays only with a Microsoft account that owns Minecraft: Java Edition, on every server. Microsoft
-and Mojang want to know which app is asking: you register it once, in your own name, and Mojang has to
-approve it. It costs nothing. Nobody else can do this for you, and using another launcher's ID isn't
-allowed. Until it is approved, the game can't be played.
+WiiCube plays only with a Microsoft account that owns Minecraft: Java Edition, on every server. You sign
+in once:
 
+   In the game: Options, Account, Sign in with Microsoft. Scan the picture with your phone, or open
+   microsoft.com/link anywhere and type the code. Your password is typed there, never in the game. You
+   stay signed in.
+
+
+Good to know
+
+- You play under your real name, with your skin, the same player as on your computer.
+- The sign-in is in wiiu/wiicube/account.dat. It is locked to your console, but don't share it.
+  Options, Account, Sign Out deletes it. To end it from elsewhere, open https://microsoft.com/consent and
+  take the app's access away.
+- The console's clock must be about right (a wrong time zone is fine).
+
+
+Only if you built WiiCube yourself
+
+Builds from the releases page come with an app that Mojang has approved. A build of your own has none:
+register an app of your own and ask Mojang to approve it. It costs nothing. Using the releases' app ID
+or another launcher's isn't allowed.
 
 1. Register the app
 
@@ -47,23 +64,13 @@ allowed. Until it is approved, the game can't be played.
    isn't signed in, and asks again at every start whether the account still owns the game.
 
 
-3. Give the game the ID
+3. Give the game the ID (or build it in: WIICUBE_MSA_CLIENT_ID in .env)
 
    Open wiiu/wiicube/config.txt on the SD card. If there is a line that starts with microsoft_app, put the
    ID behind it; else add the line:
 
    microsoft_app = 00000000-0000-0000-0000-000000000000
 
-   Then in the game: Options, Account, Sign in with Microsoft. Scan the picture with your phone, or open
-   microsoft.com/link anywhere and type the code. You stay signed in.
+   Then sign in as at the top.
 
    "Mojang hasn't approved this app yet" means step 2 isn't through. Everything before that worked.
-
-
-Good to know
-
-- You play under your real name, with your skin, the same player as on your computer.
-- The sign-in is in wiiu/wiicube/account.dat. It is locked to your console, but don't share it.
-  Options, Account, Sign Out deletes it. To end it from elsewhere, open https://microsoft.com/consent and
-  take the app's access away.
-- The console's clock must be about right (a wrong time zone is fine).

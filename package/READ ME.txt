@@ -4,7 +4,7 @@ NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR 
 
 You need a Wii U with Aroma (https://aroma.foryour.cafe), a Microsoft account that owns Minecraft: Java
 Edition, and for multiplayer a Java 26.3 server that the console can reach. The game plays only
-with that account signed in, alone or on any server. Signing in takes a little paperwork, once: see MICROSOFT SIGN-IN.txt.
+with that account signed in, alone or on any server. To sign in, once: see MICROSOFT SIGN-IN.txt.
 
 1. Plug in the SD card and open WiiCube Installer: it finds your Minecraft (play 26.3 once in the
    launcher first) and the card, makes the game files from your own copy, and writes about 500 MB.

@@ -8,7 +8,7 @@ it except `microsoft_app`. The [file it starts with](../wiicube/src/config.txt) 
 | Name | Meaning | At first |
 | --- | --- | --- |
 | `server` | A server for the list: an address, or `Name @ address`. One a line, as many as you like | none |
-| `microsoft_app` | The app ID to sign in with. Nobody can play without one | none |
+| `microsoft_app` | The app ID to sign in with, instead of the one built in | none |
 | `view_distance` | Chunks, 2 to 12 | 8 |
 | `fov`, `sensitivity`, `invert_look` | Looking around | 70, 1.0, no |
 | `brightness`, `view_bobbing`, `clouds` | As in Java | 50, yes, yes |
@@ -34,13 +34,11 @@ None is required.
 
 ## Microsoft sign-in
 
-**This does not work right now.** It needs an app ID that Mojang has approved, and there is none yet.
+Releases have an approved app ID built in. It isn't in this repository: a build of your own needs an app of your own,
+registered in Azure and approved by Mojang ([MICROSOFT SIGN-IN.txt](../package/MICROSOFT%20SIGN-IN.txt) has every step),
+in `WIICUBE_MSA_CLIENT_ID` or `microsoft_app`. The app ID isn't a secret, and there is no client secret. But it stands for whoever registered it:
 
-Servers in online mode want a signed-in account, and Microsoft and Mojang want to know which app asks. So you register
-an app of your own in Azure and ask Mojang to approve it: [MICROSOFT SIGN-IN.txt](../package/MICROSOFT%20SIGN-IN.txt)
-has every step. The app ID isn't a secret, and there is no client secret. But it stands for whoever registered it:
-
-- **Never use Horizon's ID or any other project's.**
+- **Never use the releases' ID, Horizon's, or any other project's.**
 - A build with an ID in it plays only with an account that owns the game, on every server. Mojang's rules ask for that.
 
 Passwords are typed on microsoft.com on another device and never reach the app. The tokens stay on the console.
