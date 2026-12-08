@@ -35,6 +35,10 @@ replace the card's whole `wiiu` folder: Aroma is in there. [More](docs/building.
 [Controls](package/READ%20ME.txt) · [Settings](docs/configuration.md) · [Troubleshooting](docs/troubleshooting.md) ·
 [Contributing](CONTRIBUTING.md)
 
+## Contact
+
+Bugs: [issues](https://github.com/pumpkinfarmer12/wiicube/issues). Anything else: pumpkinfarmer12@gmail.com
+
 ## Credits
 
 Based on [Horizon](https://playhorizon.dev) by Ludovic Marie and contributors. Uses
