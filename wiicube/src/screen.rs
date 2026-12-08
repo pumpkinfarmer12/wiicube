@@ -277,6 +277,8 @@ impl Creative {
 
 pub struct Screens {
     own: Menu,
+    /// Ticks left of a hotbar stack's bounce, slots 36 to 45 (ItemStack.popTime).
+    pops: [u8; 10],
     other: Option<Menu>,
     showing_own: bool,
     creative: Option<Creative>,
@@ -315,7 +317,7 @@ pub struct Screens {
 
 impl Screens {
     pub fn new(tabs: Vec<Tab>, items: Arc<Vec<Item>>, names: Arc<Vec<String>>) -> Screens {
-        Screens { own: Menu::new(0, Kind::Own, String::new()), other: None, showing_own: false, creative: None, last_tab: 0, carried: None, cursor: HOTBAR, tabs, items, cuts: Vec::new(), names, asks: None, from_creative: false, pointer: None, last: None, finger: None, book: Cookbook::default(), seeks: None, enters: false, started: Instant::now(), chosen: None, told: None, heard: Vec::new() }
+        Screens { own: Menu::new(0, Kind::Own, String::new()), pops: [0; 10], other: None, showing_own: false, creative: None, last_tab: 0, carried: None, cursor: HOTBAR, tabs, items, cuts: Vec::new(), names, asks: None, from_creative: false, pointer: None, last: None, finger: None, book: Cookbook::default(), seeks: None, enters: false, started: Instant::now(), chosen: None, told: None, heard: Vec::new() }
     }
 
     /// Forgets everything (a connection is over).
@@ -326,6 +328,11 @@ impl Screens {
 
     pub fn is_open(&self) -> bool {
         self.showing_own || self.other.is_some() || self.creative.is_some()
+    }
+
+    /// Ticks left of the bounce of hotbar slot `i` (0..9, then the off hand).
+    pub fn pops(&self) -> [u8; 10] {
+        self.pops
     }
 
     pub fn slot(&self, i: usize) -> Option<&Stack> {
@@ -348,6 +355,9 @@ impl Screens {
                     }
                 }
                 self.share(p.container == 0);
+                if p.container == 0 {
+                    self.pops = [0; 10];
+                }
                 if self.creative.is_none() {
                     self.carried = slot(&p.carried);
                 }
@@ -357,7 +367,13 @@ impl Screens {
                 if let Some(m) = menu {
                     m.state = p.state;
                     if let Some(s) = m.slots.get_mut(p.slot as usize) {
-                        *s = slot(&p.item);
+                        let new = slot(&p.item);
+                        // ClientPacketListener.handleContainerSetSlot: a hotbar stack that is new or more pops.
+                        if p.container == 0 && (HOTBAR..=OFF_HAND).contains(&(p.slot as usize)) {
+                            let more = new.as_ref().is_some_and(|n| s.as_ref().is_none_or(|old| old.count < n.count));
+                            self.pops[p.slot as usize - HOTBAR] = if more { 5 } else { 0 };
+                        }
+                        *s = new;
                     }
                     if m.kind == Kind::Anvil && p.slot == 0 {
                         let names = Names { items: &self.names, uses: &self.items, words, enchantments: &[], effects: &[], attributes: &[], level: 0, creative: false, maps: &RefCell::default() };
@@ -460,6 +476,10 @@ impl Screens {
 
     /// Twenty times a second.
     pub fn tick(&mut self) {
+        // Inventory.tick: ItemStack.inventoryTick lowers popTime.
+        for p in &mut self.pops {
+            *p = p.saturating_sub(1);
+        }
         let Some(m) = self.other.as_mut().filter(|m| m.kind == Kind::Enchanting) else { return };
         if m.lay != m.slots[0] {
             m.lay.clone_from(&m.slots[0]);

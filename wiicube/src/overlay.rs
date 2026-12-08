@@ -995,18 +995,32 @@ impl Overlay {
 
     /// The whole of it. `attack`: how ready the next blow is.
     #[allow(clippy::too_many_arguments)]
-    pub fn draw(&self, c: &mut Canvas, names: &Names, screens: &Screens, effects: &[String], slot: usize, busy: [Option<i32>; 2], mode: i32, (attack, full): (f32, bool), _switched: &Instant, crosshair: bool, settings: &Config) {
+    pub fn draw(&self, c: &mut Canvas, names: &Names, screens: &Screens, effects: &[String], slot: usize, busy: [Option<i32>; 2], mode: i32, (attack, full): (f32, bool), (pops, t): ([u8; 10], f32), _switched: &Instant, crosshair: bool, settings: &Config) {
         self.draw_around(c, effects);
         if crosshair && self.bed.is_none() {
-            c.sprite("hud/crosshair", (WIDTH - 15.0) / 2.0, (HEIGHT - 15.0) / 2.0);
-            let (x, y) = ((WIDTH / 2.0 - 8.0).floor(), (HEIGHT / 2.0 - 7.0 + 16.0).floor());
-            if full {
-                c.sprite("hud/crosshair_attack_indicator_full", x, y);
-            } else if attack < 1.0 {
-                c.sprite("hud/crosshair_attack_indicator_background", x, y);
-                c.part("hud/crosshair_attack_indicator_progress", 0.0, 0.0, (attack * 17.0).floor().min(16.0), 4.0, x, y);
-            }
+            // RenderPipelines.CROSSHAIR blends with INVERT.
+            c.inverting(|c| {
+                c.sprite("hud/crosshair", (WIDTH - 15.0) / 2.0, (HEIGHT - 15.0) / 2.0);
+                let (x, y) = ((WIDTH / 2.0 - 8.0).floor(), (HEIGHT / 2.0 - 7.0 + 16.0).floor());
+                if full {
+                    c.sprite("hud/crosshair_attack_indicator_full", x, y);
+                } else if attack < 1.0 {
+                    c.sprite("hud/crosshair_attack_indicator_background", x, y);
+                    c.part("hud/crosshair_attack_indicator_progress", 0.0, 0.0, (attack * 17.0).floor().min(16.0), 4.0, x, y);
+                }
+            });
         }
+        // Hud.extractSlot: a stack that just arrived squashes and springs back, the item only.
+        let pop = |c: &mut Canvas, s: ui::Stack, x: f32, y: f32, ticks: u8| {
+            let f = f32::from(ticks) - t;
+            if f > 0.0 && ticks > 0 {
+                let g = 1.0 + f / 5.0;
+                c.squashed(x + 8.0, y + 12.0, 1.0 / g, (g + 1.0) / 2.0, |c| c.item_face(s, -8.0, -12.0));
+            } else {
+                c.item_face(s, x, y);
+            }
+            c.item_decorations(s, x, y, None);
+        };
         if mode != 3 {
             let (x, y) = ((WIDTH / 2.0 - 91.0).floor(), HEIGHT - 22.0);
             c.sprite("hud/hotbar", x, y);
@@ -1014,13 +1028,13 @@ impl Overlay {
             for i in 0..9 {
                 if let Some(s) = screens.slot(HOTBAR + i) {
                     let s = seen(s);
-                    c.item(ui::Stack { look: busy[0].filter(|_| i == slot).unwrap_or(s.look), ..s }, x + 3.0 + i as f32 * 20.0, y + 3.0);
+                    pop(c, ui::Stack { look: busy[0].filter(|_| i == slot).unwrap_or(s.look), ..s }, x + 3.0 + i as f32 * 20.0, y + 3.0, pops[i]);
                 }
             }
             if let Some(s) = screens.slot(OFF_HAND) {
                 c.sprite("hud/hotbar_offhand_left", x - 29.0, y - 1.0);
                 let s = seen(s);
-                c.item(ui::Stack { look: busy[1].unwrap_or(s.look), ..s }, x - 26.0, y + 3.0);
+                pop(c, ui::Stack { look: busy[1].unwrap_or(s.look), ..s }, x - 26.0, y + 3.0, pops[9]);
             }
         }
         if mode == 3 {

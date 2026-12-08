@@ -1944,7 +1944,7 @@ impl Game {
 
     /// The HUD and any open screen. `t`: how far into the tick; `list`: show the players; `pad`: what
     /// only the GamePad shows, if the inventory is there; `covered`: a menu is over it.
-    pub fn draw(&self, c: &mut Canvas, pad: Option<&mut Canvas>, _t: f32, list: bool, covered: bool) {
+    pub fn draw(&self, c: &mut Canvas, pad: Option<&mut Canvas>, t: f32, list: bool, covered: bool) {
         if self.player.is_none() {
             return;
         }
@@ -1959,7 +1959,7 @@ impl Game {
         let full = self.settings.attack_indicator && ready >= 1.0 && ((1.0 / f64::from(speed)) * 20.0) as f32 > 5.0 && self.aims_alive;
         // A drawn bow and the like look it in the hotbar too.
         let busy = [0, 1].map(|hand| self.shown(hand).filter(|id| self.uses.get(crate::look::item(*id) as usize).is_some_and(|u| ["bow_", "crossbow_", "fishing_rod_"].iter().any(|k| u.key.starts_with(k)))));
-        self.overlay.draw(c, &names, &self.screens, &self.effects, self.slot as usize, busy, self.game_mode, (ready, full), &self.slot_changed, crosshair, &self.settings);
+        self.overlay.draw(c, &names, &self.screens, &self.effects, self.slot as usize, busy, self.game_mode, (ready, full), (self.screens.pops(), t), &self.slot_changed, crosshair, &self.settings);
         if let Some(pad) = pad {
             pad.waits.clone_from(&c.waits);
             pad.shade(0.0, 0.0, WIDTH, HEIGHT, [38, 38, 42, 255], [18, 18, 22, 255]);

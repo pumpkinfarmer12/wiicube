@@ -69,6 +69,10 @@ pub struct Canvas<'a> {
     pub waits: Vec<(i32, f32)>,
     /// From which of the vertices on it goes over the figures; 0: there are none.
     front: usize,
+    /// What is drawn inverted (RenderPipelines.CROSSHAIR), after everything else.
+    inverted: Vec<Vertex>,
+    /// Up and down are this many times as big as across, inside [`Canvas::squashed`].
+    tall: f32,
 }
 
 /// How text looks, from the codes in it.
@@ -164,23 +168,42 @@ impl Vignette {
 
 impl<'a> Canvas<'a> {
     pub fn new(image: &'a Interface, items: &'a [Item], now: f32) -> Canvas<'a> {
-        Canvas { image, items, vertices: Vec::with_capacity(8192), now, scale: 1.0, from: (0.0, 0.0), turn: (0.0, 1.0), within: None, waits: Vec::new(), front: 0 }
+        Canvas { image, items, vertices: Vec::with_capacity(8192), now, scale: 1.0, from: (0.0, 0.0), turn: (0.0, 1.0), within: None, waits: Vec::new(), front: 0, inverted: Vec::new(), tall: 1.0 }
     }
 
     /// Draws with everything `scale` times as big, from `x`, `y`, turned by degrees.
     pub fn scaled(&mut self, x: f32, y: f32, scale: f32, degrees: f32, then: impl FnOnce(&mut Canvas)) {
         let before = (self.scale, self.from, self.turn);
         let ((s, c), (ds, dc)) = (self.turn, degrees.to_radians().sin_cos());
-        let (px, py) = (x * self.scale, y * self.scale);
+        let (px, py) = (x * self.scale, y * self.scale * self.tall);
         self.from = (self.from.0 + px * c - py * s, self.from.1 + px * s + py * c);
         (self.scale, self.turn) = (self.scale * scale, (s * dc + c * ds, c * dc - s * ds));
         then(self);
         (self.scale, self.from, self.turn) = before;
     }
 
+    /// Draws with the corner at `x`, `y`, across `across` times as big and up and down `down` times (Gui's
+    /// pop: scale(1 / g, (g + 1) / 2) about the item's middle), not turned.
+    pub fn squashed(&mut self, x: f32, y: f32, across: f32, down: f32, then: impl FnOnce(&mut Canvas)) {
+        // The corner moves as things are now; only what is drawn there is squashed.
+        self.scaled(x, y, across, 0.0, |c| {
+            let tall = c.tall;
+            c.tall = tall * down / across;
+            then(c);
+            c.tall = tall;
+        });
+    }
+
+    /// Draws what `then` does inverted: the colour already there against the colour drawn (BlendFunction.INVERT).
+    pub fn inverting(&mut self, then: impl FnOnce(&mut Canvas)) {
+        std::mem::swap(&mut self.vertices, &mut self.inverted);
+        then(self);
+        std::mem::swap(&mut self.vertices, &mut self.inverted);
+    }
+
     fn corner(&self, x: f32, y: f32) -> [f32; 2] {
         let (s, c) = self.turn;
-        let (x, y) = (x * self.scale, y * self.scale);
+        let (x, y) = (x * self.scale, y * self.scale * self.tall);
         let (x, y) = (self.from.0 + x * c - y * s, self.from.1 + x * s + y * c);
         [x / WIDTH * 2.0 - 1.0, 1.0 - y / HEIGHT * 2.0]
     }
@@ -319,6 +342,12 @@ impl<'a> Canvas<'a> {
     }
 
     pub fn item_count(&mut self, s: Stack, x: f32, y: f32, count: Option<&str>) {
+        self.item_face(s, x, y);
+        self.item_decorations(s, x, y, count);
+    }
+
+    /// The item's picture and its sheen, without the bar, cooldown and number over it.
+    pub fn item_face(&mut self, s: Stack, x: f32, y: f32) {
         if s.item <= 0 || s.item as usize >= self.items.len() || s.count <= 0 {
             return;
         }
@@ -345,6 +374,13 @@ impl<'a> Canvas<'a> {
                     i += long.max(1);
                 }
             }
+        }
+    }
+
+    /// The bar, the cooldown and the number (GuiGraphicsExtractor.itemDecorations).
+    pub fn item_decorations(&mut self, s: Stack, x: f32, y: f32, count: Option<&str>) {
+        if s.item <= 0 || s.item as usize >= self.items.len() || s.count <= 0 {
+            return;
         }
         let lasts = i32::from(self.items[s.item as usize].lasts);
         if s.worn > 0 && lasts > 0 {
@@ -615,7 +651,7 @@ pub struct Ui {
     buffers: [*mut Vertex; BUFFERS],
     current: usize,
     /// Each canvas's vertices: from where, how many, and how many of them are behind its figures.
-    parts: [(usize, usize, usize); 2],
+    parts: [(usize, usize, usize, usize); 2],
 }
 
 impl Ui {
@@ -650,7 +686,7 @@ impl Ui {
             assert!(!p.is_null(), "out of memory for the interface");
             p
         });
-        Ui { sampler: gfd::pixel_sampler(shaders.pixel, "uImage"), shaders, fetch, buffers, current: 0, parts: [(0, 0, 0); 2] }
+        Ui { sampler: gfd::pixel_sampler(shaders.pixel, "uImage"), shaders, fetch, buffers, current: 0, parts: [(0, 0, 0, 0); 2] }
     }
 
     /// Takes a frame's canvases into the next buffer; then [`Ui::render`] them, each where it belongs.
@@ -660,8 +696,11 @@ impl Ui {
         for (part, canvas) in self.parts.iter_mut().zip(canvases) {
             let count = canvas.vertices.len().min(CAPACITY - from) / 3 * 3;
             unsafe { at.add(from).copy_from_nonoverlapping(canvas.vertices.as_ptr(), count) };
-            *part = (from, count, if canvas.front == 0 { count } else { canvas.front.min(count) });
-            from += count;
+            // The inverted ones follow, to be drawn last.
+            let flipped = canvas.inverted.len().min(CAPACITY - from - count) / 3 * 3;
+            unsafe { at.add(from + count).copy_from_nonoverlapping(canvas.inverted.as_ptr(), flipped) };
+            *part = (from, count, if canvas.front == 0 { count } else { canvas.front.min(count) }, flipped);
+            from += count + flipped;
         }
         unsafe { cafe_sys::gx2::mem::invalidate(InvalidateMode::CPU_ATTRIBUTE_BUFFER, at.cast(), (from * size_of::<Vertex>()) as u32) };
     }
@@ -669,9 +708,10 @@ impl Ui {
     /// Draws one over everything, blended: what is behind its figures, or what goes over them. The 3D
     /// passes before it set their own state again.
     pub fn render(&self, atlas: &ImageTexture, which: usize, front: bool) {
-        let (from, count, behind) = self.parts[which];
+        let (from, count, behind, flipped) = self.parts[which];
+        let inverted = (from + count, if front { flipped } else { 0 });
         let (from, count) = if front { (from + behind, count - behind) } else { (from, behind) };
-        if count == 0 {
+        if count == 0 && inverted.1 == 0 {
             return;
         }
         unsafe {
@@ -695,8 +735,24 @@ impl Ui {
         }
         atlas.bind(self.sampler);
         unsafe {
-            draw::set_attrib_buffer(0, ((from + count) * size_of::<Vertex>()) as u32, size_of::<Vertex>() as u32, self.buffers[self.current].cast());
-            draw::draw_ex(PrimitiveMode::Triangles, count as u32, from as u32, 1);
+            draw::set_attrib_buffer(0, ((inverted.0 + inverted.1).max(from + count) * size_of::<Vertex>()) as u32, size_of::<Vertex>() as u32, self.buffers[self.current].cast());
+            if count > 0 {
+                draw::draw_ex(PrimitiveMode::Triangles, count as u32, from as u32, 1);
+            }
+            if inverted.1 > 0 {
+                // BlendFunction.INVERT: the colour drawn over the colour there, each by what the other lacks.
+                registers::set_blend_control(
+                    RenderTarget::TARGET_0,
+                    BlendMode::INV_DST_COLOR,
+                    BlendMode::INV_SRC_COLOR,
+                    BlendCombineMode::ADD,
+                    true as _,
+                    BlendMode::ONE,
+                    BlendMode::ZERO,
+                    BlendCombineMode::ADD,
+                );
+                draw::draw_ex(PrimitiveMode::Triangles, inverted.1 as u32, inverted.0 as u32, 1);
+            }
         }
     }
 }
