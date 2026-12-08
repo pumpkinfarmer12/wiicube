@@ -14,7 +14,7 @@ played once in the launcher.
 2. Open it with the Wii U's SD card plugged in, or over Wi-Fi. It makes the game files from your own Minecraft.
 3. Start WiiCube from the Wii U Menu, sign in, and join a server.
 
-Single player isn't in yet.
+Single player isn't in yet. The Windows installer hasn't been fully tested.
 
 ## Build it yourself
 
