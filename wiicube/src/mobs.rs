@@ -256,13 +256,22 @@ impl Mobs {
         let bodies = &t.models.bodies;
         let w = &t.models.wardrobe;
         let layers = if s.baby && !s.ty.baby.is_empty() { &s.ty.baby } else { &s.ty.grown };
-        // OverlayTexture: three tenths red.
-        let skin_light = if red { [light[0] * 0.7 + 0.3, light[1] * 0.7, light[2] * 0.7] } else { light };
         // A creeper about to burst flickers white.
         let white = s.m.filter(|m| m.species() == Species::Creeper).map_or(0.0, |m| {
             let g = stance::creeper_swelling(m, s.partial);
-            if (g * 10.0) as i32 % 2 == 0 { 0.0 } else { g.clamp(0.5, 1.0) }
+            // CreeperRenderer.getWhiteOverlayProgress; OverlayTexture.u: fifteen steps, up to three quarters white.
+            let progress = if (g * 10.0) as i32 % 2 == 0 { 0.0 } else { g.clamp(0.5, 1.0) };
+            (progress * 15.0) as i32 as f32 / 15.0 * 0.75
         });
+        // OverlayTexture, as the entity shader mixes it in before the light: (0.7 × texture + 0.3 × red) × light
+        // when hurt (which wins), else the texture toward white. Drawn as the texture dimmed, then the
+        // overlay's colour added in its shape.
+        let (keep, overlay) = if red {
+            (0.7, [light[0] * 0.3, 0.0, 0.0])
+        } else {
+            (1.0 - white, light.map(|l| l * white))
+        };
+        let skin_light = light.map(|l| l * keep);
         for layer in layers.iter().filter(|_| !s.unseen) {
             let Some((body, n)) = which(s, layer).and_then(|n| Some((bodies.get(layer.models[n].0 as usize)?, n))) else { continue };
             let Some((tint, alpha)) = tint(s, layer) else { continue };
@@ -301,8 +310,8 @@ impl Mobs {
             self.pose(body, s, &root);
             let hat = (layer.when == When::Hatted && !hatted(s, layers, n)).then(|| body.find("head")).flatten();
             self.paint_but(body, hat, &paint, Some(t.eye), draw);
-            if white > 0.0 && layer.shine == Shine::Lit {
-                self.paint(body, &Paint { light: [1.0; 3], alpha: (white * 160.0) as u8, mode: Mode::Glow, ..paint }, Some(t.eye), draw);
+            if keep < 1.0 && matches!(layer.shine, Shine::Lit | Shine::SeeThrough) {
+                self.paint_but(body, hat, &Paint { light: overlay, alpha: 255, mode: Mode::Overlay, ..paint }, Some(t.eye), draw);
             }
         }
         // What hangs on the body hangs on its first model.
@@ -699,7 +708,7 @@ fn in_hand(arm: Place, left: bool, baby: bool) -> Place {
 pub fn in_use(items: &[Item], id: i32, ticks: f32) -> i32 {
     let Some(item) = items.get(look::item(id) as usize) else { return id };
     let name = match item.key.as_str() {
-        "bow" if ticks > 0.0 => ["bow_pulling_0", "bow_pulling_1", "bow_pulling_2"][usize::from(ticks > 13.0) + usize::from(ticks >= 18.0)],
+        "bow" if ticks > 0.0 => ["bow_pulling_0", "bow_pulling_1", "bow_pulling_2"][usize::from(ticks >= 13.0) + usize::from(ticks >= 18.0)],
         "crossbow" if ticks > 0.0 => ["crossbow_pulling_0", "crossbow_pulling_1", "crossbow_pulling_2"][usize::from(ticks > 14.5) + usize::from(ticks >= 25.0)],
         "crossbow" => match look::get(id).map_or(0, |l| l.charged) {
             0 => return id,

@@ -8,7 +8,7 @@ use horizon_protocol::packets::play::LevelParticles;
 
 use crate::draw::{Draw, Img, Mode, Phase, Vertex};
 use crate::math::Random;
-use crate::pack::{Blocks, Interface, Models, Particle, Physics, Source, TINTS};
+use crate::pack::{Blocks, Interface, Models, Particle, Source, TINTS};
 use crate::sky::Air;
 use crate::sound::{Cue, What};
 use crate::world::World;
@@ -46,6 +46,30 @@ struct Burst {
     age: usize,
 }
 
+/// The subclasses of Java's Particle that do something of their own as they age.
+#[derive(Clone, Copy, PartialEq)]
+enum Kin {
+    Plain,
+    /// WaterDropParticle (rain, splash): may die on landing, and in what it falls into.
+    Drop,
+    /// BubbleParticle: gone once out of water.
+    Bubble,
+    /// FlameParticle: lit more and more as it burns.
+    Flame,
+    /// LavaParticle: throws off smoke.
+    Lava,
+    /// CritParticle: its green and blue go.
+    Crit,
+    /// DripParticle hanging (lava, or water): lets go as a falling one.
+    Hang(bool),
+    /// DripParticle falling: lands as a splash (water) or a landing drop (lava).
+    Fall(bool),
+    /// DripParticle landed.
+    Land,
+    /// CampfireSmokeParticle.
+    Campfire,
+}
+
 struct One {
     pos: [f64; 3],
     last: [f64; 3],
@@ -67,6 +91,244 @@ struct One {
     fades: bool,
     spark: Option<Spark>,
     on_ground: bool,
+    /// Its box (Particle.setSize): how wide and how tall; it stands on `pos`.
+    width: f64,
+    height: f64,
+    /// Particle.stoppedByCollision: it ran into something going up or down and never moves again.
+    stopped: bool,
+    /// Particle.speedUpWhenYMotionIsBlocked.
+    speed_up: bool,
+    /// Grows from nothing in the first 32nd of its life (getQuadSize).
+    grows: bool,
+    kin: Kin,
+}
+
+impl One {
+    /// Particle's constructor: a box 0.2 wide and tall, 0.98 friction, no gravity, stopped by blocks.
+    fn new(pos: [f64; 3], shape: Shape) -> One {
+        One {
+            pos,
+            last: pos,
+            vel: [0.0; 3],
+            age: 0.0,
+            life: 1.0,
+            size: 0.2,
+            color: [1.0; 4],
+            shape,
+            gravity: 0.0,
+            friction: 0.98,
+            solid: true,
+            bright: false,
+            shrinks: false,
+            fades: false,
+            spark: None,
+            on_ground: false,
+            width: 0.2,
+            height: 0.2,
+            stopped: false,
+            speed_up: false,
+            grows: false,
+            kin: Kin::Plain,
+        }
+    }
+
+    /// Particle.move: its box goes as far as blocks let it; going up or down into one it stops for good.
+    fn travel(&mut self, ground: Option<(&World, &Blocks)>, mv: [f64; 3]) {
+        if self.stopped {
+            return;
+        }
+        let mut d = mv;
+        if self.solid
+            && let Some((world, blocks)) = ground
+            && mv != [0.0; 3]
+            && mv[0] * mv[0] + mv[1] * mv[1] + mv[2] * mv[2] < 100.0
+        {
+            let h = self.width / 2.0;
+            let lo = [self.pos[0] - h, self.pos[1], self.pos[2] - h];
+            let hi = [self.pos[0] + h, self.pos[1] + self.height, self.pos[2] + h];
+            d = collide(world, blocks, lo, hi, mv);
+        }
+        for i in 0..3 {
+            self.pos[i] += d[i];
+        }
+        if mv[1].abs() >= 1.0e-5 && d[1].abs() < 1.0e-5 {
+            self.stopped = true;
+        }
+        self.on_ground = mv[1] != d[1] && mv[1] < 0.0;
+        if mv[0] != d[0] {
+            self.vel[0] = 0.0;
+        }
+        if mv[2] != d[2] {
+            self.vel[2] = 0.0;
+        }
+    }
+
+    /// One tick (Particle.tick and what its subclasses add); false once it is gone. What it lets go of
+    /// is put in `out`. Without `ground` nothing stops it.
+    fn tick(&mut self, ground: Option<(&World, &Blocks)>, random: &mut Random, out: &mut Out) -> bool {
+        self.last = self.pos;
+        if self.age >= self.life || self.kin == Kin::Campfire && self.color[3] <= 0.0 {
+            if let Kin::Hang(lava) = self.kin {
+                out.spawns.push((if lava { "falling_lava" } else { "falling_water" }, self.pos, self.vel));
+            }
+            return false;
+        }
+        self.age += 1.0;
+        if let Some(s) = self.spark {
+            if s.trail && self.age < self.life / 2.0 && self.age as i32 % 2 == 0 {
+                out.trails.push((self.pos, self.color, s.fade, self.life));
+            }
+            if let Some(f) = s.fade.filter(|_| self.age > self.life / 2.0) {
+                for i in 0..3 {
+                    self.color[i] += (f[i] - self.color[i]) * 0.2;
+                }
+            }
+        }
+        match self.kin {
+            // DripParticle.DripHangParticle's lava: it glows from white to red.
+            Kin::Hang(true) => {
+                let t = self.age - 1.0;
+                self.color = [1.0, 16.0 / (t + 16.0), 4.0 / (t + 8.0), 1.0];
+            }
+            Kin::Campfire => {
+                let x = random.float() / 5000.0 * if random.below(2) == 0 { 1.0 } else { -1.0 };
+                let z = random.float() / 5000.0 * if random.below(2) == 0 { 1.0 } else { -1.0 };
+                self.vel[0] += f64::from(x);
+                self.vel[2] += f64::from(z);
+            }
+            _ => {}
+        }
+        self.vel[1] -= 0.04 * self.gravity;
+        self.travel(ground, self.vel);
+        let drip = matches!(self.kin, Kin::Hang(_) | Kin::Fall(_) | Kin::Land);
+        if self.speed_up && self.pos[1] == self.last[1] {
+            self.vel[0] *= 1.1;
+            self.vel[2] *= 1.1;
+        }
+        match self.kin {
+            Kin::Hang(_) => self.vel = self.vel.map(|v| v * 0.02),
+            Kin::Fall(lava) if self.on_ground => {
+                out.spawns.push((if lava { "landing_lava" } else { "splash" }, self.pos, [0.0; 3]));
+                return false;
+            }
+            _ => {}
+        }
+        self.vel = self.vel.map(|v| v * self.friction);
+        if self.on_ground && !drip && self.kin != Kin::Campfire {
+            if self.kin == Kin::Drop && random.float() < 0.5 {
+                return false;
+            }
+            self.vel[0] *= 0.7;
+            self.vel[2] *= 0.7;
+        }
+        let Some((world, blocks)) = ground else {
+            // CritParticle's own first tick, at its making.
+            if self.kin == Kin::Crit {
+                self.color[1] *= 0.96;
+                self.color[2] *= 0.9;
+            }
+            return true;
+        };
+        let c = self.pos.map(|v| v.floor() as i32);
+        let here = world.state(c[0], c[1], c[2]).filter(|s| *s != 0).map(|s| blocks.get(s));
+        match self.kin {
+            Kin::Drop => {
+                // Down into what it falls on: a block's top, or the water.
+                let top = here.map_or(0.0, |_| top_at(world, blocks, c, self.pos[0] - f64::from(c[0]), self.pos[2] - f64::from(c[2])));
+                let wet = if here.is_some_and(|p| p.liquid) { FLUID } else { 0.0 };
+                let d = top.max(wet);
+                if d > 0.0 && self.pos[1] < f64::from(c[1]) + d {
+                    return false;
+                }
+            }
+            Kin::Bubble => {
+                if !here.is_some_and(|p| p.liquid) {
+                    return false;
+                }
+            }
+            Kin::Hang(_) | Kin::Fall(_) | Kin::Land => {
+                if here.is_some_and(|p| p.liquid) && self.pos[1] < f64::from(c[1]) + FLUID {
+                    return false;
+                }
+            }
+            Kin::Lava => {
+                // LavaParticle: now and then a puff of smoke, less as it burns out.
+                if random.float() > self.age / self.life {
+                    out.spawns.push(("smoke", self.pos, self.vel));
+                }
+            }
+            Kin::Crit => {
+                self.color[1] *= 0.96;
+                self.color[2] *= 0.9;
+            }
+            Kin::Campfire => {
+                if self.age >= self.life - 60.0 && self.color[3] > 0.01 {
+                    self.color[3] -= 0.015;
+                }
+            }
+            _ => {}
+        }
+        true
+    }
+}
+
+/// How tall a source of water stands in its block (the world's fluid levels are not known here).
+const FLUID: f64 = 8.0 / 9.0;
+
+/// What a particle's tick lets go of, and the trails of fireworks.
+#[derive(Default)]
+struct Out {
+    trails: Vec<([f64; 3], [f32; 4], Option<[f32; 3]>, f32)>,
+    spawns: Vec<(&'static str, [f64; 3], [f64; 3])>,
+}
+
+/// VoxelShape.max(Y, x, z) of a block's collision: how high it stands where the particle is.
+fn top_at(world: &World, blocks: &Blocks, c: [i32; 3], x: f64, z: f64) -> f64 {
+    let Some(state) = world.state(c[0], c[1], c[2]).filter(|s| *s != 0) else { return 0.0 };
+    let (start, n) = blocks.get(state).collision;
+    let list = blocks.boxes.get(start as usize..start as usize + n as usize).unwrap_or(&[]);
+    list.iter().filter(|b| (f64::from(b[0]) / 32.0..f64::from(b[3]) / 32.0).contains(&x) && (f64::from(b[2]) / 32.0..f64::from(b[5]) / 32.0).contains(&z)).map(|b| f64::from(b[4]) / 32.0).fold(0.0, f64::max)
+}
+
+/// Entity.collideBoundingBox: how far a box can go, an axis at a time (up and down first, then the
+/// longer of x and z).
+fn collide(world: &World, blocks: &Blocks, lo: [f64; 3], hi: [f64; 3], mv: [f64; 3]) -> [f64; 3] {
+    let from: [i32; 3] = std::array::from_fn(|i| (lo[i] + mv[i].min(0.0)).floor() as i32);
+    let to: [i32; 3] = std::array::from_fn(|i| (hi[i] + mv[i].max(0.0)).floor() as i32);
+    let mut boxes: Vec<[f64; 6]> = Vec::new();
+    for x in from[0]..=to[0] {
+        for y in from[1]..=to[1] {
+            for z in from[2]..=to[2] {
+                let Some(state) = world.state(x, y, z).filter(|s| *s != 0) else { continue };
+                let (start, n) = blocks.get(state).collision;
+                let Some(list) = blocks.boxes.get(start as usize..start as usize + n as usize) else { continue };
+                let at = [f64::from(x), f64::from(y), f64::from(z)];
+                boxes.extend(list.iter().map(|b| std::array::from_fn(|i| at[i % 3] + f64::from(b[i]) / 32.0)));
+            }
+        }
+    }
+    let (mut lo, mut hi, mut d) = (lo, hi, mv);
+    let order = if mv[0].abs() < mv[2].abs() { [1, 2, 0] } else { [1, 0, 2] };
+    for a in order {
+        if d[a].abs() < 1.0e-7 {
+            d[a] = 0.0;
+            continue;
+        }
+        let (b, c) = ((a + 1) % 3, (a + 2) % 3);
+        for k in &boxes {
+            if hi[b] <= k[b] || lo[b] >= k[b + 3] || hi[c] <= k[c] || lo[c] >= k[c + 3] {
+                continue;
+            }
+            if d[a] > 0.0 && k[a] >= hi[a] - 1.0e-7 {
+                d[a] = d[a].min(k[a] - hi[a]);
+            } else if d[a] < 0.0 && k[a + 3] <= lo[a] + 1.0e-7 {
+                d[a] = d[a].max(k[a + 3] - lo[a]);
+            }
+        }
+        lo[a] += d[a];
+        hi[a] += d[a];
+    }
+    d
 }
 
 pub struct Particles {
@@ -115,58 +377,42 @@ impl Particles {
         [w[0] / d * speed * 0.4, w[1] / d * speed * 0.4 + 0.1, w[2] / d * speed * 0.4]
     }
 
+    /// TerrainParticle: a crumb of a block. `scale` is Particle.scale (the hit ones are 0.6).
     fn crumb(&mut self, pos: [f64; 3], vel: [f64; 3], models: &Models, state: u16, power: f64, scale: f32) {
         let look = models.look(state);
         if look.particle == 0 {
             return;
         }
+        let life = (4.0 / (self.random.float() * 0.9 + 0.1)).floor();
         let mut v = self.push(vel);
         v = [v[0] * power, (v[1] - 0.1) * power + 0.1, v[2] * power];
         let r = &mut self.random;
         // Grass's crumbs are dirt; what else is tinted takes its plain colour.
         let tint = if look.tint > 1 { TINTS.get(look.tint as usize).copied().unwrap_or([1.0; 3]) } else { [1.0; 3] };
         let p = One {
-            pos,
-            last: pos,
             vel: v,
-            age: 0.0,
-            life: 4.0 / (r.float() * 0.9 + 0.1),
+            life,
             size: 0.1 * (r.float() * 0.5 + 0.5) * scale,
             color: [0.6 * tint[0], 0.6 * tint[1], 0.6 * tint[2], 1.0],
-            shape: Shape::Crumb(look.particle, r.float() * 3.0, r.float() * 3.0),
             gravity: 1.0,
-            friction: 0.98,
-            solid: true,
-            bright: false,
-            shrinks: false,
-            fades: false,
-            spark: None,
-            on_ground: false,
+            width: f64::from(0.2 * scale),
+            height: f64::from(0.2 * scale),
+            ..One::new(pos, Shape::Crumb(look.particle, r.float() * 3.0, r.float() * 3.0))
         };
         self.add(p);
     }
 
     /// BreakingItemParticle: a bit of an item.
     pub fn bit(&mut self, pos: [f64; 3], vel: [f64; 3], item: i32) {
+        let life = (4.0 / (self.random.float() * 0.9 + 0.1)).floor();
         let v = self.push([0.0; 3]);
         let r = &mut self.random;
         let p = One {
-            pos,
-            last: pos,
             vel: std::array::from_fn(|i| v[i] * 0.1 + vel[i]),
-            age: 0.0,
-            life: 4.0 / (r.float() * 0.9 + 0.1),
+            life,
             size: 0.1 * (r.float() * 0.5 + 0.5),
-            color: [1.0; 4],
-            shape: Shape::Item(item as u16, r.float() * 3.0, r.float() * 3.0),
             gravity: 1.0,
-            friction: 0.98,
-            solid: true,
-            bright: false,
-            shrinks: false,
-            fades: false,
-            spark: None,
-            on_ground: false,
+            ..One::new(pos, Shape::Item(item as u16, r.float() * 3.0, r.float() * 3.0))
         };
         self.add(p);
     }
@@ -183,22 +429,16 @@ impl Particles {
         let mut pick = |l: &[i32]| if l.is_empty() { None } else { l.get(r.below(l.len() as i32) as usize).copied().map(rgb) };
         let (color, fade) = (pick(&e.colors).unwrap_or([0.1; 3]), pick(&e.fade));
         let p = One {
-            pos,
-            last: pos,
             vel,
-            age: 0.0,
             life: 48.0 + (r.float() * 12.0).floor(),
             size: 0.1 * (r.float() * 0.5 + 0.5) * 2.0 * 0.75,
             color: [color[0], color[1], color[2], 0.99],
-            shape: Shape::Runs(kind),
             gravity: 0.1,
             friction: 0.91,
-            solid: true,
             bright: true,
-            shrinks: false,
             fades: true,
             spark: Some(Spark { fade, trail: e.trail, twinkle: e.twinkle }),
-            on_ground: false,
+            ..One::new(pos, Shape::Runs(kind))
         };
         self.add(p);
     }
@@ -287,7 +527,10 @@ impl Particles {
 
     /// ClientLevel.addBreakingBlockEffect: a crumb off the side being hit.
     pub fn hit(&mut self, pos: [i32; 3], face: u8, state: u16, models: &Models, blocks: &Blocks) {
-        let Some(b) = blocks.outline(state, pos).into_iter().next() else { return };
+        // VoxelShape.bounds: all its boxes together.
+        let mut boxes = blocks.outline(state, pos).into_iter();
+        let Some(first) = boxes.next() else { return };
+        let b = boxes.fold(first, |a, b| std::array::from_fn(|i| if i < 3 { a[i].min(b[i]) } else { a[i].max(b[i]) }));
         let mut at: [f64; 3] = std::array::from_fn(|i| f64::from(pos[i]) + b[i] + 0.1 + f64::from(self.random.float()) * (b[i + 3] - b[i] - 0.2));
         // Direction: down, up, north, south, west, east.
         let (axis, far) = [(1, false), (1, true), (2, false), (2, true), (0, false), (0, true)][face as usize % 6];
@@ -312,29 +555,21 @@ impl Particles {
             return;
         }
         let rnd = self.random.float();
-        let pushed = self.push(vel);
+        // Most providers hand their particle no push of their own: it is made from nothing.
+        let from_nothing = matches!(name.as_str(), "smoke" | "large_smoke" | "white_smoke" | "dust_plume" | "crit" | "enchanted_hit" | "damage_indicator" | "heart" | "angry_villager" | "lava" | "rain" | "splash" | "poof");
+        let pushed = self.push(if from_nothing { [0.0; 3] } else { vel });
         let size = 0.1 * (self.random.float() * 0.5 + 0.5) * 2.0;
         let mut p = One {
-            pos,
-            last: pos,
             vel: pushed,
-            age: 0.0,
-            life: 4.0 / (rnd * 0.9 + 0.1),
+            life: (4.0 / (rnd * 0.9 + 0.1)).floor(),
             size,
-            color: [1.0, 1.0, 1.0, 1.0],
-            shape: Shape::Runs(kind),
-            gravity: 0.0,
-            friction: 0.98,
-            solid: true,
-            bright: false,
-            shrinks: false,
-            fades: false,
-            spark: None,
-            on_ground: false,
+            ..One::new(pos, Shape::Runs(kind))
         };
         let one = Shape::One(kind, (self.random.float() * f32::from(frames)) as u8);
         let small = |v: [f64; 3], k: f64| [v[0] * k, v[1] * k, v[2] * k];
         let plus = |a: [f64; 3], b: [f64; 3]| [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+        // 8 / (random * 0.8 + 0.2), as most of them have their lives.
+        let span = |r: &mut Random, n: f32| (n / (r.float() * 0.8 + 0.2)).floor();
         match name.as_str() {
             "crimson_spore" | "warped_spore" | "ash" | "white_ash" | "spore_blossom_air" => {
                 // SuspendedParticle and AshParticle: specks that hang in the air.
@@ -351,25 +586,44 @@ impl Particles {
                 (p.color, p.shape) = ([color[0], color[1], color[2], 1.0], one);
                 (p.size, p.life, p.friction, p.solid) = (0.08 + rnd * 0.06, 16.0 / (rnd * 0.8 + 0.2), 1.0, false);
             }
+            "underwater" => {
+                // SuspendedParticle.UnderwaterProvider: a still speck, a little below where it is put.
+                p.vel = [0.0; 3];
+                p.pos[1] -= 0.125;
+                p.last = p.pos;
+                p.size = size * (self.random.float() * 0.6 + 0.2);
+                p.life = span(&mut self.random, 16.0);
+                (p.color, p.shape, p.friction, p.solid, p.width, p.height) = ([0.4, 0.4, 0.7, 1.0], one, 1.0, false, 0.01, 0.01);
+            }
             "flame" | "soul_fire_flame" | "copper_fire_flame" | "small_flame" => {
+                // RisingParticle: set about a little, and drawn to its bright end.
+                let r = &mut self.random;
+                for i in 0..3 {
+                    p.pos[i] += f64::from((r.float() - r.float()) * 0.05);
+                }
+                p.last = p.pos;
                 p.vel = plus(small(pushed, 0.01), vel);
-                p.life = 8.0 / (rnd * 0.8 + 0.2) + 4.0;
-                (p.friction, p.bright, p.shrinks, p.solid) = (0.96, true, true, false);
+                p.life = (8.0 / (rnd * 0.8 + 0.2)).floor() + 4.0;
+                (p.friction, p.shrinks, p.solid, p.kin) = (0.96, true, false, Kin::Flame);
                 p.size *= if name == "small_flame" { 0.5 } else { 1.0 };
             }
             "smoke" | "large_smoke" | "white_smoke" | "dust_plume" => {
+                // BaseAshSmokeParticle: grows in over its first 32nd, and speeds up against a ceiling.
                 let k = if name == "large_smoke" { 2.5 } else { 1.0 };
                 p.vel = plus(small(pushed, 0.1), vel);
-                let grey = if name == "white_smoke" { 0.73 } else { rnd * 0.3 };
-                p.color = [grey, grey, grey, 1.0];
+                let grey = self.random.float() * 0.3;
+                p.color = if name == "white_smoke" { [0.729_411_8, 0.694_117_67, 0.760_784_3, 1.0] } else { [grey, grey, grey, 1.0] };
                 p.size *= 0.75 * k;
-                p.life = 8.0 / (self.random.float() * 0.8 + 0.2) * k;
-                (p.gravity, p.friction) = (-0.1, 0.96);
+                p.life = (8.0 / (self.random.float() * 0.8 + 0.2) * k).floor().max(1.0);
+                (p.gravity, p.friction, p.speed_up, p.grows) = (-0.1, 0.96, true, true);
             }
             "campfire_cosy_smoke" | "campfire_signal_smoke" => {
-                p.vel = [vel[0], vel[1].max(0.07), vel[2]];
-                (p.size, p.life, p.friction, p.solid) = (0.25 + rnd * 0.15, 80.0 + rnd * 50.0, 1.0, false);
-                (p.color, p.shape) = ([1.0, 1.0, 1.0, 0.9], one);
+                // CampfireSmokeParticle: big, long-lived, fading out over its last 60 ticks.
+                p.vel = [vel[0], vel[1].max(0.07) + f64::from(self.random.float() / 500.0), vel[2]];
+                let long = if name == "campfire_signal_smoke" { 280.0 } else { 80.0 };
+                p.life = long + self.random.below(50) as f32;
+                (p.size, p.width, p.height, p.gravity, p.friction) = (size * 3.0, 0.25, 0.25, 3.0e-6 / 0.04, 1.0);
+                (p.color, p.shape, p.kin) = ([1.0; 4], one, Kin::Campfire);
             }
             // ExplodeParticle.
             "poof" => {
@@ -384,8 +638,8 @@ impl Particles {
             "effect" | "instant_effect" | "entity_effect" | "witch" => {
                 // SpellParticle.
                 p.vel = [pushed[0] * if vel[0] == 0.0 { 0.1 } else { 1.0 }, pushed[1] * 0.2, pushed[2] * if vel[2] == 0.0 { 0.1 } else { 1.0 }];
-                (p.gravity, p.friction, p.solid) = (-0.1, 0.96, false);
-                p.life = 8.0 / (self.random.float() * 0.8 + 0.2);
+                (p.gravity, p.friction, p.solid, p.speed_up) = (-0.1, 0.96, false, true);
+                p.life = span(&mut self.random, 8.0);
                 p.size *= 0.75;
                 if name == "witch" {
                     let c = self.random.float() * 0.5 + 0.35;
@@ -400,44 +654,103 @@ impl Particles {
                 p.life = 16.0 / (self.random.float() * 0.8 + 0.2) + 2.0;
             }
             "explosion" => {
-                (p.size, p.life, p.vel, p.solid, p.bright) = (2.0 * (1.0 - vel[0] as f32 * 0.5), 6.0 + rnd * 4.0, [0.0; 3], false, true);
-                let c = 0.4 + rnd * 0.6;
+                // HugeExplosionParticle: lives 6 to 9 ticks, still, lit.
+                (p.size, p.life, p.vel, p.solid, p.bright) = (2.0 * (1.0 - vel[0] as f32 * 0.5), 6.0 + self.random.below(4) as f32, [0.0; 3], false, true);
+                let c = self.random.float() * 0.6 + 0.4;
                 p.color = [c, c, c, 1.0];
             }
             "crit" | "enchanted_hit" | "damage_indicator" => {
-                p.vel = plus(small(pushed, 0.1), small(vel, 0.4));
-                (p.friction, p.gravity, p.solid, p.shape) = (0.7, 0.5, false, one);
-                p.life = 6.0 / (rnd * 0.8 + 0.6);
+                // CritParticle: grey that goes red as it flies; the damage indicator starts a block up.
+                let up = if name == "damage_indicator" { 1.0 } else { 0.0 };
+                p.vel = plus(small(pushed, 0.1), small([vel[0], vel[1] + up, vel[2]], 0.4));
+                (p.friction, p.gravity, p.solid, p.shape, p.grows, p.kin) = (0.7, 0.5, false, one, true, Kin::Crit);
+                p.life = (6.0 / (rnd * 0.8 + 0.6)).floor().max(1.0);
+                let c = self.random.float() * 0.3 + 0.6;
+                p.color = if name == "enchanted_hit" { [c * 0.3, c * 0.8, c, 1.0] } else { [c, c, c, 1.0] };
                 p.size *= 0.75;
+                if name == "damage_indicator" {
+                    p.life = 20.0;
+                }
+                // The constructor ticks it once.
+                let mut out = Out::default();
+                p.tick(None, &mut self.random, &mut out);
             }
             "heart" | "angry_villager" => {
                 p.vel = [pushed[0] * 0.01, pushed[1] * 0.01 + 0.1, pushed[2] * 0.01];
-                (p.friction, p.life, p.solid, p.shape) = (0.86, 16.0, false, one);
+                (p.friction, p.life, p.solid, p.shape, p.speed_up, p.grows) = (0.86, 16.0, false, one, true, true);
                 p.size *= 1.5;
+                if name == "angry_villager" {
+                    p.pos[1] += 0.5;
+                    p.last = p.pos;
+                }
             }
             "happy_villager" | "composter" | "mycelium" => {
+                // SuspendedTownParticle: mycelium's are grey.
                 p.vel = small(pushed, 0.02);
-                (p.friction, p.life, p.shape) = (0.99, 20.0 / (rnd * 0.8 + 0.2), one);
-                p.size *= 0.6;
+                (p.friction, p.shape, p.solid, p.width, p.height) = (0.99, one, false, 0.02, 0.02);
+                p.life = if name == "composter" { 3.0 + self.random.below(5) as f32 } else { span(&mut self.random, 20.0) };
+                p.size = size * (self.random.float() * 0.6 + 0.5);
+                if name == "mycelium" {
+                    let c = self.random.float() * 0.1 + 0.2;
+                    p.color = [c, c, c, 1.0];
+                }
             }
             "lava" => {
                 p.vel = [pushed[0] * 0.8, f64::from(self.random.float()) * 0.4 + 0.05, pushed[2] * 0.8];
-                (p.gravity, p.friction, p.bright, p.shrinks) = (0.75, 0.999, true, true);
-                p.size *= rnd * 2.0 + 0.2;
-                p.life = 16.0 / (self.random.float() * 0.8 + 0.2);
+                (p.gravity, p.friction, p.shrinks, p.kin) = (0.75, 0.999, true, Kin::Lava);
+                p.size *= self.random.float() * 2.0 + 0.2;
+                p.life = span(&mut self.random, 16.0);
                 p.shape = one;
             }
-            "rain" | "splash" | "fishing" => {
+            "rain" | "splash" => {
+                // WaterDropParticle: a drop thrown up a little; SplashParticle falls slower and keeps a
+                // sideways push it is given.
                 p.vel = [pushed[0] * 0.3, f64::from(self.random.float()) * 0.2 + 0.1, pushed[2] * 0.3];
-                (p.gravity, p.shape) = (1.2, one);
-                p.size = 0.1 * (rnd * 0.5 + 0.5);
-                p.life = 8.0 / (self.random.float() * 0.8 + 0.2);
-                p.color = [1.0, 1.0, 1.0, 1.0];
+                p.gravity = if name == "rain" { 0.06 / 0.04 } else { 1.0 };
+                if name == "splash" && vel[1] == 0.0 && (vel[0] != 0.0 || vel[2] != 0.0) {
+                    p.vel = [vel[0], 0.1, vel[2]];
+                }
+                (p.shape, p.kin, p.width, p.height) = (one, Kin::Drop, 0.01, 0.01);
+                p.life = span(&mut self.random, 8.0);
             }
-            "bubble" | "bubble_pop" | "underwater" => {
-                p.vel = small(pushed, 0.1);
-                (p.gravity, p.friction) = (-0.05, 0.85);
-                p.size *= 0.6;
+            "fishing" => {
+                // WakeParticle: thrown up, then goes where it is told.
+                p.vel = vel;
+                (p.gravity, p.life, p.width, p.height) = (0.0, span(&mut self.random, 8.0), 0.01, 0.01);
+            }
+            "bubble" => {
+                // BubbleParticle: drifts up with what it is given, and is gone out of water.
+                let r = &mut self.random;
+                p.vel = std::array::from_fn(|i| vel[i] * 0.2 + f64::from((r.float() * 2.0 - 1.0) * 0.02));
+                p.size = size * (r.float() * 0.6 + 0.2);
+                p.life = span(r, 8.0);
+                (p.gravity, p.friction, p.shape, p.kin, p.width, p.height) = (-0.05, 0.85, one, Kin::Bubble, 0.02, 0.02);
+            }
+            "bubble_pop" | "underwater_pop" => {
+                // BubblePopParticle: four ticks.
+                (p.vel, p.life, p.gravity) = (vel, 4.0, 0.008 / 0.04);
+            }
+            "dripping_water" | "dripping_lava" => {
+                // DripParticle.DripHangParticle: hangs 40 ticks, then falls as its own.
+                let lava = name == "dripping_lava";
+                p.vel = [0.0; 3];
+                p.color = if lava { [1.0; 4] } else { [0.2, 0.3, 1.0, 1.0] };
+                (p.gravity, p.life, p.shape, p.kin, p.width, p.height) = (0.06 * 0.02 / 0.04, 40.0, one, Kin::Hang(lava), 0.01, 0.01);
+            }
+            "falling_water" | "falling_lava" => {
+                // DripParticle.FallAndLandParticle.
+                let lava = name == "falling_lava";
+                p.vel = vel;
+                p.color = if lava { [1.0, 0.285_714_3, 0.083_333_336, 1.0] } else { [0.2, 0.3, 1.0, 1.0] };
+                (p.gravity, p.shape, p.kin, p.width, p.height) = (0.06 / 0.04, one, Kin::Fall(lava), 0.01, 0.01);
+                p.life = span(&mut self.random, 64.0);
+            }
+            "landing_lava" => {
+                // DripParticle.DripLandParticle.
+                p.vel = [0.0; 3];
+                p.color = [1.0, 0.285_714_3, 0.083_333_336, 1.0];
+                (p.gravity, p.shape, p.kin, p.width, p.height) = (0.06 / 0.04, one, Kin::Land, 0.01, 0.01);
+                p.life = span(&mut self.random, 16.0);
             }
             "portal" | "reverse_portal" | "enchant" => {
                 let c = rnd * 0.6 + 0.4;
@@ -492,7 +805,7 @@ impl Particles {
             let k = 0.8 + self.random.float() * 0.2;
             p.color = [t[0] * k, t[1] * k, t[2] * k, p.color[3]];
         }
-        p.life = p.life.max(1.0);
+        p.life = p.life.floor().max(1.0);
         self.add(p);
     }
 
@@ -570,58 +883,22 @@ impl Particles {
         if !self.bursts.is_empty() {
             self.burst();
         }
-        let mut trails = Vec::new();
-        let solid = |p: [f64; 3]| {
-            let c = p.map(|v| v.floor() as i32);
-            let Some(state) = world.state(c[0], c[1], c[2]).filter(|s| *s != 0) else { return false };
-            let physics: Physics = blocks.get(state);
-            let (start, n) = physics.collision;
-            blocks.boxes.get(start as usize..start as usize + n as usize).is_some_and(|b| {
-                b.iter().any(|b| (0..3).all(|i| (f64::from(b[i]) / 32.0..f64::from(b[i + 3]) / 32.0).contains(&(p[i] - f64::from(c[i])))))
-            })
-        };
-        self.list.retain_mut(|p| {
-            p.last = p.pos;
-            p.age += 1.0;
-            if p.age >= p.life {
-                return false;
-            }
-            if let Some(s) = p.spark {
-                if s.trail && p.age < p.life / 2.0 && p.age as i32 % 2 == 0 {
-                    trails.push((p.pos, p.color, s.fade, p.life));
-                }
-                if let Some(f) = s.fade.filter(|_| p.age > p.life / 2.0) {
-                    for i in 0..3 {
-                        p.color[i] += (f[i] - p.color[i]) * 0.2;
-                    }
-                }
-            }
-            p.vel[1] -= 0.04 * p.gravity;
-            for i in [1, 0, 2] {
-                let mut to = p.pos;
-                to[i] += p.vel[i];
-                if p.solid && p.vel[i] != 0.0 && solid(to) {
-                    if i == 1 {
-                        p.on_ground = p.vel[1] < 0.0;
-                    }
-                    p.vel[i] = 0.0;
-                } else {
-                    p.pos = to;
-                }
-            }
-            p.vel = p.vel.map(|v| v * p.friction);
-            if p.on_ground {
-                p.vel[0] *= 0.7;
-                p.vel[2] *= 0.7;
-            }
-            true
-        });
+        let mut out = Out::default();
+        let random = &mut self.random;
+        self.list.retain_mut(|p| p.tick(Some((world, blocks)), random, &mut out));
         let kind = self.kind("firework");
-        for (pos, color, fade, life) in trails {
+        for (pos, color, fade, life) in out.trails {
             let size = 0.1 * (self.random.float() * 0.5 + 0.5) * 2.0 * 0.75;
             let spark = Some(Spark { fade, trail: false, twinkle: false });
-            let p = One { pos, last: pos, vel: [0.0; 3], age: life / 2.0, life, size, color, shape: Shape::Runs(kind), gravity: 0.1, friction: 0.91, solid: true, bright: true, shrinks: false, fades: true, spark, on_ground: false };
+            let p = One { size, color, life, age: life / 2.0, gravity: 0.1, friction: 0.91, bright: true, fades: true, spark, ..One::new(pos, Shape::Runs(kind)) };
             self.add(p);
+        }
+        // What they let go of: drops falling and landing, smoke off lava.
+        for (name, pos, vel) in out.spawns {
+            let kind = self.kind(name);
+            self.insists = true;
+            self.spawn(kind, pos, vel, None);
+            self.insists = false;
         }
     }
 
@@ -637,16 +914,32 @@ impl Particles {
             if p.spark.is_some_and(|s| s.twinkle) && p.age >= p.life / 3.0 && ((p.age + p.life) / 3.0) as i32 % 2 != 0 {
                 continue;
             }
-            let c = at.map(|v| v.floor() as i32);
+            // Particle.getLightCoords: at where it is, not where it is drawn.
+            let c = p.pos.map(|v| v.floor() as i32);
+            let age = (p.age + t) / p.life;
             let light = if p.bright {
                 [1.0; 3]
             } else {
                 let (s, b) = world.light_at(c[0], c[1], c[2]).unwrap_or((15, 0));
-                air.light(f32::from(s), f32::from(b))
+                let b = match p.kin {
+                    // LightCoordsUtil.addSmoothBlockEmission: the more it has burnt, the more it glows.
+                    Kin::Flame => (f32::from(b) + age.clamp(0.0, 1.0) * 15.0).min(15.0),
+                    Kin::Lava => 15.0,
+                    _ => f32::from(b),
+                };
+                air.light(f32::from(s), b)
             };
-            let age = (p.age + t) / p.life;
-            let size = if p.shrinks { p.size * (1.0 - age * age * 0.5) } else { p.size };
-            let fade = if p.fades { (1.0 - (p.age - p.life / 2.0).max(0.0) / p.life).clamp(0.0, 1.0) } else if p.color[3] < 1.0 { p.color[3] * ((1.0 - age) * 4.0).min(1.0) } else { 1.0 };
+            // getQuadSize.
+            let size = if p.grows {
+                p.size * (age * 32.0).clamp(0.0, 1.0)
+            } else if p.kin == Kin::Lava {
+                p.size * (1.0 - age * age)
+            } else if p.shrinks {
+                p.size * (1.0 - age * age * 0.5)
+            } else {
+                p.size
+            };
+            let fade = if p.fades { (1.0 - (p.age - p.life / 2.0).max(0.0) / p.life).clamp(0.0, 1.0) } else { p.color[3] };
             let color = [p.color[0] * light[0], p.color[1] * light[1], p.color[2] * light[2], fade].map(|v| (v.clamp(0.0, 1.0) * 255.0) as u8);
             let corner = |a: f32, b: f32| -> [f32; 3] { std::array::from_fn(|i| at[i] + (right[i] * a + up[i] * b) * size) };
             let q = [corner(-1.0, -1.0), corner(1.0, -1.0), corner(1.0, 1.0), corner(-1.0, 1.0)];
@@ -664,7 +957,8 @@ impl Particles {
                     draw.quad(Img::Atlas, Mode::Solid, std::array::from_fn(|i| Vertex::of(q[i], uv[i].0, uv[i].1, color)));
                     continue;
                 }
-                Shape::Runs(k) => (k, (age * self.kinds[k as usize].pictures.len() as f32) as usize),
+                // SpriteSet.get(age, lifetime): whole ticks, the last picture only at the very end.
+                Shape::Runs(k) => (k, p.age as usize * self.kinds[k as usize].pictures.len().saturating_sub(1) / (p.life as usize).max(1)),
                 Shape::One(k, n) => (k, n as usize),
             };
             let pictures = &self.kinds[kind as usize].pictures;

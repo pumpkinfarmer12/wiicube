@@ -95,6 +95,8 @@ impl Game {
 
     /// LivingEntity.handleDamageEvent: one's own cry, which the server leaves to the client.
     pub(super) fn hurt_by(&mut self, kind: i32) {
+        // LivingEntity.handleDamageEvent: hurtTime goes back to ten.
+        self.hand.hurt_now();
         let what = self.damages.get(kind as usize).map_or("", |n| n.trim_start_matches("minecraft:"));
         self.voice(
             match what {

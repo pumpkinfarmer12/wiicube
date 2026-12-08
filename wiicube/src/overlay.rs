@@ -165,10 +165,16 @@ pub struct Overlay {
     footer: String,
     /// Ticks, for what jitters and blinks.
     tick: u32,
-    /// Until this tick the hearts blink; the health they blink from.
+    /// Until this tick the hearts blink; the health they blink from (Gui.displayHealth).
     blink: u32,
     before: f32,
-    heal_blink: bool,
+    /// Until this tick the player can't be hurt again (Player.damageCooldownTime); when the health last
+    /// changed (Gui.lastHealthTime); whether the first health has come.
+    hurt_until: u32,
+    shown_at: u32,
+    started: bool,
+    /// The held item as the name over the hotbar last saw it, and since which tick (Gui.toolHighlightTimer).
+    highlight: std::cell::RefCell<(Option<(i32, String)>, u32)>,
 }
 
 impl Overlay {
@@ -221,7 +227,10 @@ impl Overlay {
             tick: 0,
             blink: 0,
             before: 20.0,
-            heal_blink: false,
+            hurt_until: 0,
+            shown_at: 0,
+            started: false,
+            highlight: Default::default(),
         }
     }
 
@@ -311,6 +320,10 @@ impl Overlay {
 
     pub fn tick(&mut self) {
         self.tick += 1;
+        // Gui.extractPlayerHealth: what the hearts blink from is the health a second after it last changed.
+        if self.tick > self.shown_at + 20 {
+            self.before = self.health.ceil();
+        }
         self.tick_healths();
         // Player.tick's sleepCounter: it darkens for a hundred ticks, and goes in ten.
         let asleep = self.bed.is_some();
@@ -350,10 +363,14 @@ impl Overlay {
         use play::Clientbound as P;
         match p {
             P::SetHealth(p) => {
-                if p.health < self.health {
-                    (self.blink, self.before, self.heal_blink) = (self.tick + 20, self.health, false);
-                } else if p.health > self.health {
-                    (self.blink, self.before, self.heal_blink) = (self.tick + 10, self.health, true);
+                // Gui.extractPlayerHealth: only a hurt blinks, and a heal while still hurt.
+                let (old, new) = (self.health.ceil(), p.health.ceil());
+                if !std::mem::replace(&mut self.started, true) {
+                    self.before = new;
+                } else if new < old {
+                    (self.blink, self.shown_at, self.hurt_until) = (self.tick + 20, self.tick, self.tick + 20);
+                } else if new > old && self.hurt_until > self.tick {
+                    (self.blink, self.shown_at) = (self.tick + 10, self.tick);
                 }
                 (self.health, self.food, self.saturation) = (p.health, p.food, p.saturation);
             }
@@ -552,7 +569,7 @@ impl Overlay {
             if let Some(n) = notches {
                 c.part(&format!("boss_bar/notched_{n}_progress"), 0.0, 0.0, w, 5.0, x, y);
             }
-            c.centred(&b.name, y - 9.0, WHITE);
+            c.text(&b.name, (WIDTH / 2.0).floor() - (c.width(&b.name) / 2.0).trunc(), y - 9.0, WHITE);
             y += 19.0;
             if y >= HEIGHT / 3.0 {
                 break;
@@ -567,7 +584,7 @@ impl Overlay {
             if color[3] > 8 {
                 for (text, size, down) in [(title, 4.0, -10.0), (sub, 2.0, 5.0)] {
                     let w = c.width(text);
-                    c.scaled(WIDTH / 2.0, HEIGHT / 2.0, size, 0.0, |c| c.text(text, (-w / 2.0).floor(), down, color));
+                    c.scaled(WIDTH / 2.0, HEIGHT / 2.0, size, 0.0, |c| c.text(text, (-w / 2.0).trunc(), down, color));
                 }
             }
         }
@@ -585,7 +602,7 @@ impl Overlay {
                         color[i] = (0.6 * (1.0 - 0.7 * (1.0 - v)) * 255.0) as u8;
                     }
                 }
-                c.centred(text, HEIGHT - 72.0, [color[0], color[1], color[2], alpha]);
+                c.text(text, (WIDTH / 2.0).floor() - (c.width(text) / 2.0).trunc(), HEIGHT - 72.0, [color[0], color[1], color[2], alpha]);
             }
         }
     }
@@ -675,7 +692,7 @@ impl Overlay {
         c.rect(x - 2.0, top - 10.0, wide + 4.0, 9.0, [0, 0, 0, 102]);
         c.rect(x - 2.0, top - 1.0, wide + 4.0, n * 9.0 + 1.0, [0, 0, 0, 76]);
         let w = c.width(&o.title);
-        c.plain(&o.title, (x + (wide - w) / 2.0).floor(), top - 9.0, WHITE);
+        c.plain(&o.title, x + (wide / 2.0).trunc() - (w / 2.0).trunc(), top - 9.0, WHITE);
         for (i, (name, number)) in lines.iter().enumerate() {
             let y = top + i as f32 * 9.0;
             c.plain(name, x, y, WHITE);
@@ -830,7 +847,7 @@ impl Overlay {
         let (left, right, y) = (WIDTH / 2.0 - 91.0, WIDTH / 2.0 + 91.0, HEIGHT - 39.0);
         let jitter = |i: u32, n: u32| (self.tick.wrapping_mul(312_871).wrapping_add(i.wrapping_mul(7919)).wrapping_mul(2_654_435_761) >> 16) % n;
         let health = self.health.ceil() as i32;
-        let most = self.max_health.max(self.health.ceil()) as i32;
+        let most = self.max_health.max(self.before.max(self.health.ceil())) as i32;
         let extra = self.absorption.ceil() as i32;
         let hearts = (most + 1) / 2 + (extra + 1) / 2;
         let rows = (hearts + 9) / 10;
@@ -850,7 +867,7 @@ impl Overlay {
             if health + extra <= 4 {
                 hy += jitter(i as u32, 2) as f32;
             }
-            if wave == Some(i as u32) {
+            if wave == Some(i as u32) && i < (most + 1) / 2 {
                 hy -= 2.0;
             }
             c.sprite(&format!("hud/heart/container{}{}", if self.hardcore { "_hardcore" } else { "" }, if blink { "_blinking" } else { "" }), x, hy);
@@ -858,15 +875,16 @@ impl Overlay {
             let first = (most + 1) / 2;
             if i >= first {
                 let a = extra - (i - first) * 2;
+                let own = if kind == "withered_" { "withered_" } else { "absorbing_" };
                 if a >= 2 {
-                    c.sprite(&format!("hud/heart/absorbing_{hard}full"), x, hy);
+                    c.sprite(&format!("hud/heart/{own}{hard}full"), x, hy);
                 } else if a == 1 {
-                    c.sprite(&format!("hud/heart/absorbing_{hard}half"), x, hy);
+                    c.sprite(&format!("hud/heart/{own}{hard}half"), x, hy);
                 }
                 continue;
             }
-            if blink && half <= self.before.ceil() as i32 && !self.heal_blink {
-                c.sprite(&format!("hud/heart/{kind}{hard}{}_blinking", if half < self.before.ceil() as i32 { "full" } else { "half" }), x, hy);
+            if blink && half <= self.before as i32 {
+                c.sprite(&format!("hud/heart/{kind}{hard}{}_blinking", if half < self.before as i32 { "full" } else { "half" }), x, hy);
             }
             if half < health {
                 c.sprite(&format!("hud/heart/{kind}{hard}full"), x, hy);
@@ -948,6 +966,15 @@ impl Overlay {
     fn draw_bar(&self, c: &mut Canvas, gains: bool) {
         let (x, by) = ((WIDTH / 2.0).floor() - 91.0, HEIGHT - 29.0);
         let seeks = self.waypoints.any();
+        // ContextualBar.extractExperienceLevel: over whichever bar it is.
+        if gains && self.experience.1 > 0 {
+            let text = self.experience.1.to_string();
+            let (tx, ty) = (((WIDTH - c.width(&text)) / 2.0).floor(), HEIGHT - 35.0);
+            for (dx, dy) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
+                c.plain(&text, tx + dx, ty + dy, [0, 0, 0, 255]);
+            }
+            c.plain(&text, tx, ty, [128, 255, 32, 255]);
+        }
         if let Some((jump, rests)) = self.jump.filter(|(j, rests)| !seeks || *j > 0.0 || *rests) {
             // A mount's jump, in the same place.
             c.sprite("hud/jump_bar_background", x, by);
@@ -964,24 +991,18 @@ impl Overlay {
             c.sprite("hud/experience_bar_background", x, by);
             c.part("hud/experience_bar_progress", 0.0, 0.0, (self.experience.0 * 183.0).floor().min(182.0), 5.0, x, by);
         }
-        if gains && self.experience.1 > 0 {
-            let text = self.experience.1.to_string();
-            let (tx, ty) = (((WIDTH - c.width(&text)) / 2.0).floor(), HEIGHT - 35.0);
-            for (dx, dy) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
-                c.plain(&text, tx + dx, ty + dy, [0, 0, 0, 255]);
-            }
-            c.plain(&text, tx, ty, [128, 255, 32, 255]);
-        }
     }
 
-    /// The whole of it. `attack`: how ready the next blow is; `switched`: when the held item changed.
+    /// The whole of it. `attack`: how ready the next blow is.
     #[allow(clippy::too_many_arguments)]
-    pub fn draw(&self, c: &mut Canvas, names: &Names, screens: &Screens, effects: &[String], slot: usize, busy: [Option<i32>; 2], mode: i32, attack: f32, switched: &Instant, crosshair: bool, settings: &Config) {
+    pub fn draw(&self, c: &mut Canvas, names: &Names, screens: &Screens, effects: &[String], slot: usize, busy: [Option<i32>; 2], mode: i32, (attack, full): (f32, bool), _switched: &Instant, crosshair: bool, settings: &Config) {
         self.draw_around(c, effects);
         if crosshair && self.bed.is_none() {
             c.sprite("hud/crosshair", (WIDTH - 15.0) / 2.0, (HEIGHT - 15.0) / 2.0);
-            if attack < 1.0 {
-                let (x, y) = ((WIDTH / 2.0 - 8.0).floor(), (HEIGHT / 2.0 - 7.0 + 16.0).floor());
+            let (x, y) = ((WIDTH / 2.0 - 8.0).floor(), (HEIGHT / 2.0 - 7.0 + 16.0).floor());
+            if full {
+                c.sprite("hud/crosshair_attack_indicator_full", x, y);
+            } else if attack < 1.0 {
                 c.sprite("hud/crosshair_attack_indicator_background", x, y);
                 c.part("hud/crosshair_attack_indicator_progress", 0.0, 0.0, (attack * 17.0).floor().min(16.0), 4.0, x, y);
             }
@@ -1018,11 +1039,19 @@ impl Overlay {
             let dark = if t > 100.0 { 1.0 - (t - 100.0) / 10.0 } else { t / 100.0 };
             c.rect(0.0, 0.0, WIDTH, HEIGHT, [16, 16, 32, (220.0 * dark) as u8]);
         }
-        if let Some(s) = screens.slot(HOTBAR + slot).filter(|_| mode != 3) {
-            let alpha = ((2.0 - switched.elapsed().as_secs_f32()).clamp(0.0, 0.5) * 510.0) as u8;
-            if alpha > 8 {
+        // Hud.extractSelectedItemName: forty ticks from when the held item or its name changes, the
+        // last ten fading.
+        let held = screens.slot(HOTBAR + slot).filter(|_| mode != 3).map(|s| (s.item, names.name(s)));
+        let mut seen = self.highlight.borrow_mut();
+        if seen.0 != held {
+            *seen = (held, self.tick);
+        }
+        if let Some((_, name)) = &seen.0 {
+            let timer = 40 - self.tick.saturating_sub(seen.1).min(40) as i32;
+            let alpha = (timer * 256 / 10).min(255);
+            if alpha > 0 {
                 let y = HEIGHT - 59.0 + if mode == 1 { 14.0 } else { 0.0 };
-                c.centred(&names.name(s), y, [255, 255, 255, alpha]);
+                c.centred(name, y, [255, 255, 255, alpha as u8]);
             }
         }
         // Java's sits ten pixels lower, where on a screen this narrow it would cover the armour.

@@ -20,6 +20,8 @@ pub enum Using {
     Lance(f32),
     /// A riptide spins its bearer.
     Spin,
+    /// A brush: ticks left of its two hundred.
+    Brush(f32),
     /// Held up some other way.
     Other,
 }
@@ -66,6 +68,27 @@ pub struct Hand {
     /// Ticks since being hurt, and from where.
     hurt: f32,
     hurt_from: f32,
+    /// Ticks the player has been dead (LivingEntity.deathTime), if dead.
+    death: Option<u32>,
+}
+
+/// Player.getCurrentItemAttackStrengthDelay: ticks to full strength, as a float from a double.
+fn delay(speed: f32) -> f32 {
+    ((1.0 / f64::from(speed)) * 20.0) as f32
+}
+
+/// FirstPersonHandsAndItems.evaluateWhichHandsToRender: whether the main and the off hand are drawn.
+/// `bows`: a bow or a crossbow is in either hand. `using`: the hand in use (0 main, 1 off) and whether its
+/// item is a bow or a crossbow. `charged`: a crossbow loaded in the main and the off hand.
+pub fn hands_shown(bows: bool, using: Option<(i32, bool)>, charged: [bool; 2]) -> [bool; 2] {
+    if !bows {
+        return [true; 2];
+    }
+    match using {
+        Some((hand, true)) => [hand == 0, hand != 0],
+        Some((hand, false)) => [true, !(hand == 0 && charged[1])],
+        None => [true, !charged[0]],
+    }
 }
 
 fn between(a: [f32; 2], t: f32) -> f32 {
@@ -124,17 +147,40 @@ impl Hand {
     }
 
     /// The item was used up or placed: the hand dips.
-    pub fn used(&mut self) {
-        self.height[1] = 0.0;
+    /// ItemInHandRenderer.itemUsed: the hand dips and comes back.
+    pub fn used(&mut self, hand: i32) {
+        if hand == 0 { self.height[1] = 0.0 } else { self.height_off[1] = 0.0 }
     }
 
     pub fn hurt(&mut self, from: f32) {
         (self.hurt, self.hurt_from) = (10.0, from);
     }
 
+    /// LivingEntity.tickDeath: a tick of being dead. The view bob has no pace then (AbstractClientPlayer.updateBob).
+    pub fn dies(&mut self) {
+        self.death = Some(self.death.map_or(1, |d| d.saturating_add(1)));
+        self.bob = [self.bob[1], self.bob[1] * 0.6];
+    }
+
+    /// The player is alive: deathTime starts over.
+    pub fn lives(&mut self) {
+        self.death = None;
+    }
+
+    /// CameraEntityRenderState.deathTime, with the partial tick, while dead.
+    pub fn death_time(&self, t: f32) -> Option<f32> {
+        self.death.map(|d| d as f32 + t)
+    }
+
     /// Player.getAttackStrengthScale.
     pub fn ready(&self, speed: f32, t: f32) -> f32 {
-        ((self.rest + t) * speed / 20.0).clamp(0.0, 1.0)
+        ((self.rest + t) / delay(speed)).clamp(0.0, 1.0)
+    }
+
+    /// LivingEntity.handleDamageEvent: hurt again at once, from where it last was (Player.hurtDir is only
+    /// set by animateHurt).
+    pub fn hurt_now(&mut self) {
+        self.hurt = 10.0;
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -151,10 +197,11 @@ impl Hand {
         self.swing = self.swing.map(|(s, t)| (s, t + 1)).filter(|(s, t)| *t <= s.takes + 1);
         // Up to where the blow's strength says, down while the item changes.
         self.height[0] = self.height[1];
-        let strength = ((self.still + 1.0) * speed / 20.0).clamp(0.0, 1.0);
+        let strength = ((self.still + 1.0) / delay(speed)).clamp(0.0, 1.0);
         let goal = if self.shown == held && !busy { strength * strength * strength } else { 0.0 };
         self.height[1] += (goal - self.height[1]).clamp(-0.4, 0.4);
-        if self.height[1] < 0.1 && !busy {
+        // Whether or not the hands are busy, an item that has dipped is swapped.
+        if self.height[1] < 0.1 {
             self.shown = held;
         }
         self.height_off[0] = self.height_off[1];
@@ -178,10 +225,14 @@ impl Hand {
     /// `tilt`: how much of a blow's shaking is wanted.
     pub fn shake(&self, t: f32, bobbing: bool, tilt: f32) -> Place {
         let mut m = Place::HERE;
+        // GameRenderer.bobHurt: the view falls over as the player dies, before the hurt shake.
+        if let Some(time) = self.death_time(t) {
+            m = Place::turned(2, 40.0 - 8000.0 / (time.min(20.0) + 200.0));
+        }
         if self.hurt > 0.0 {
             let h = ((self.hurt - t) / 10.0).max(0.0);
             let h = (h * h * h * h * core::f32::consts::PI).sin();
-            m = Place::all(&[Place::turned(1, -self.hurt_from), Place::turned(2, -h * 14.0 * tilt), Place::turned(1, self.hurt_from)]);
+            m = Place::all(&[m, Place::turned(1, -self.hurt_from), Place::turned(2, -h * 14.0 * tilt), Place::turned(1, self.hurt_from)]);
         }
         if bobbing {
             let walk = -(self.walked[1] + (self.walked[1] - self.walked[0]) * t) * core::f32::consts::PI;
@@ -253,28 +304,34 @@ impl Hand {
     /// Where the item in a hand is, before its own pose (submitArmWithItem).
     pub fn item(&self, t: f32, using: Using, held: Held, left: bool) -> Place {
         let height = if left { self.height_off } else { self.height };
-        let place = self.place((1.0 - between(height, t)) * if held.spear.is_some() { 1.95 } else { 1.0 }, self.blow(left, t), t, using, held);
+        // Only the main hand holds a loaded crossbow to the middle.
+        let held = if left { Held { loaded: false, ..held } } else { held };
+        let place = self.place((1.0 - between(height, t)) * if held.spear.is_some() { 1.95 } else { 1.0 }, self.blow(left, t), t, using, held, left);
         let mirror = Place::scaled(-1.0, 1.0, 1.0);
         if left { Place::all(&[mirror, place, mirror]) } else { place }
     }
 
-    fn place(&self, low: f32, a: f32, t: f32, using: Using, held: Held) -> Place {
+    fn place(&self, low: f32, a: f32, t: f32, using: Using, held: Held, left: bool) -> Place {
         let pi = core::f32::consts::PI;
         let at = |low: f32| Place::moved(0.56, -0.52 - low * 0.6, -0.72);
         match using {
+            // applyEatTransform, then applyItemArmTransform with the equip height. The tick of use that
+            // begins is already counted in Java by the time it is drawn, so one fewer is left here.
             Using::Eat(left, whole) => {
-                let time = (left - t + 1.0).max(0.0);
+                let time = left - t;
                 let part = time / whole;
                 let jog = if part < 0.8 { ((time / 4.0 * pi).cos() * 0.1).abs() } else { 0.0 };
-                let near = 1.0 - part.clamp(0.0, 1.0).powi(27);
-                Place::all(&[Place::moved(near * 0.6, near * -0.5 + jog, 0.0), Place::turned(1, near * 90.0), Place::turned(0, near * 10.0), Place::turned(2, near * 30.0), at(0.0)])
+                let near = 1.0 - f64::from(part).powf(27.0) as f32;
+                Place::all(&[Place::moved(near * 0.6, near * -0.5 + jog, 0.0), Place::turned(1, near * 90.0), Place::turned(0, near * 10.0), Place::turned(2, near * 30.0), at(low)])
             }
+            // The draw is `useDuration - (remaining - partial + 1)`: ticks used, less one, and the partial tick.
             Using::Bow(drawn) => {
+                let drawn = drawn + t;
                 let p = drawn / 20.0;
                 let power = ((p * p + p * 2.0) / 3.0).min(1.0);
                 let shake = if power > 0.1 { ((drawn - 0.1) * 1.3).sin() * (power - 0.1) * 0.004 } else { 0.0 };
                 Place::all(&[
-                    at(0.0),
+                    at(low),
                     Place::moved(-0.278_568_2, 0.183_443_87, 0.157_315_31),
                     Place::turned(0, -13.935),
                     Place::turned(1, 35.3),
@@ -285,10 +342,11 @@ impl Hand {
                 ])
             }
             Using::Spear(drawn) => {
+                let drawn = drawn + t;
                 let p = (drawn / 10.0).min(1.0);
                 let shake = if p > 0.1 { ((drawn - 0.1) * 1.3).sin() * (p - 0.1) * 0.004 } else { 0.0 };
                 Place::all(&[
-                    at(0.0),
+                    at(low),
                     Place::moved(-0.5, 0.7, 0.1),
                     Place::turned(0, -55.0),
                     Place::turned(1, 35.3),
@@ -298,11 +356,13 @@ impl Hand {
                     Place::turned(1, -45.0),
                 ])
             }
+            // `drawn` is in 25ths of the charge; the partial tick is added as for the full-length charge.
             Using::Crossbow(drawn) => {
+                let drawn = drawn + t;
                 let p = (drawn / 25.0).min(1.0);
                 let shake = if p > 0.1 { ((drawn - 0.1) * 1.3).sin() * (p - 0.1) * 0.004 } else { 0.0 };
                 Place::all(&[
-                    at(0.0),
+                    at(low),
                     Place::moved(-0.478_568_2, -0.094_387, 0.057_315_31),
                     Place::turned(0, -11.935),
                     Place::turned(1, 65.3),
@@ -317,7 +377,18 @@ impl Hand {
                 None => at(0.0),
             },
             Using::Spin => Place::all(&[at(low), Place::moved(-0.4, 0.8, 0.3), Place::turned(1, 65.0), Place::turned(2, -85.0)]),
-            Using::Other => at(0.0),
+            // applyItemArmTransform, then applyBrushTransform. The left arm is written out in Java, so it is
+            // given here as it comes out of the mirror `item` puts around it.
+            Using::Brush(remaining) => {
+                let cycle = remaining % 10.0 - t + 1.0;
+                let swing = -15.0 + 75.0 * ((1.0 - cycle / 10.0) * 2.0 * pi).cos();
+                if left {
+                    Place::all(&[at(low), Place::moved(-0.1, 0.83, 0.35), Place::turned(0, -80.0), Place::turned(1, 90.0), Place::turned(0, swing), Place::moved(0.3, 0.22, 0.35)])
+                } else {
+                    Place::all(&[at(low), Place::moved(-0.25, 0.22, 0.35), Place::turned(0, -80.0), Place::turned(1, 90.0), Place::turned(0, swing)])
+                }
+            }
+            Using::Other => at(low),
             Using::No if held.spear.is_some() && self.swing.is_some_and(|s| s.0.stab) => Place::all(&[at(low), spear::first_person_attack(a, true).into()]),
             Using::No => {
                 let root = a.sqrt();

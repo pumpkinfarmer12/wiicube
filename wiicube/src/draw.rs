@@ -65,6 +65,9 @@ pub enum Mode {
     Sheen,
     /// Not seen, but hides what is behind it.
     Mask,
+    /// The colour alone, in the picture's shape, added right on what was drawn just before
+    /// (OverlayTexture: a hurt body's red, a creeper's white).
+    Overlay,
 }
 
 /// When it is drawn.
@@ -342,7 +345,7 @@ impl Draw {
         let size = image.map_or([65535.0 / 4096.0, 65535.0 / 4096.0, 0.0, 0.0], |i| size(i.size));
         let (eye, range) = ([air.eye[0], air.eye[1], air.eye[2], fog], air.fog);
         let fog_color = [air.fog_color[0], air.fog_color[1], air.fog_color[2], 1.0];
-        let cutout = if mode == Mode::Solid { 0.1f32 } else { 0.004 };
+        let cutout = [if mode == Mode::Solid { 0.1f32 } else { 0.004 }, f32::from(u8::from(mode == Mode::Overlay)), 0.0, 0.0];
         unsafe {
             shader::set_fetch_shader(&*self.fetch);
             shader::set_vertex_shader(&*p.shaders.vertex);
@@ -353,14 +356,14 @@ impl Draw {
             shader::set_vertex_uniform_reg(p.fog, 4, range.as_ptr().cast());
             shader::set_vertex_uniform_reg(p.size, 4, size.as_ptr().cast());
             shader::set_pixel_uniform_reg(p.fog_color, 4, fog_color.as_ptr().cast());
-            shader::set_pixel_uniform_reg(p.cutout, 4, [cutout, 0.0, 0.0, 0.0].as_ptr().cast());
+            shader::set_pixel_uniform_reg(p.cutout, 4, cutout.as_ptr().cast());
             shader::set_pixel_uniform_reg(p.tint, 4, self.tint.get().as_ptr().cast());
             let sky = matches!(mode, Mode::Sky | Mode::SkyGlow);
-            registers::set_depth_only_control(u32::from(!sky) as _, u32::from(matches!(mode, Mode::Solid | Mode::BlendSolid | Mode::Mask)) as _, if mode == Mode::Sheen { CompareFunction::EQUAL } else { CompareFunction::LEQUAL });
+            registers::set_depth_only_control(u32::from(!sky) as _, u32::from(matches!(mode, Mode::Solid | Mode::BlendSolid | Mode::Mask)) as _, if matches!(mode, Mode::Sheen | Mode::Overlay) { CompareFunction::EQUAL } else { CompareFunction::LEQUAL });
             registers::set_cull_only_control(FrontFace::CCW, false as _, false as _);
             registers::set_color_control(LogicOp::COPY, u32::from(mode != Mode::Solid) as _, false as _, true as _);
             let (from, to) = match mode {
-                Mode::SkyGlow | Mode::Glow => (BlendMode::SRC_ALPHA, BlendMode::ONE),
+                Mode::SkyGlow | Mode::Glow | Mode::Overlay => (BlendMode::SRC_ALPHA, BlendMode::ONE),
                 Mode::Sheen => (BlendMode::SRC_COLOR, BlendMode::ONE),
                 Mode::Mask => (BlendMode::ZERO, BlendMode::ONE),
                 Mode::Crack => (BlendMode::DST_COLOR, BlendMode::SRC_COLOR),

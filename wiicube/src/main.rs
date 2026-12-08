@@ -1161,9 +1161,13 @@ fn main() {
             flat,
         });
 
-        let mut fov = config.fov * (1.0 + (game.zoom(t) - 1.0) * config.fov_effects);
+        // Camera.calculateFov and modifyFovBasedOnDeathOrFluid: the speed's effect is scaled already.
+        let mut fov = config.fov * game.zoom(t);
+        if let Some(time) = game.hand.death_time(t) {
+            fov /= (1.0 - 500.0 / (time.min(20.0) + 500.0)) * 2.0 + 1.0;
+        }
         if matches!(eye_in, EyeIn::Water | EyeIn::Lava) {
-            fov *= 0.857_142_87;
+            fov *= 1.0 + (0.857_142_87 - 1.0) * config.fov_effects;
         }
         let shake = if playing && !game.free_camera { game.hand.shake(t, config.view_bobbing, config.damage_tilt).mul(&veil.spin(t)) } else { Place::HERE };
         parts.done("sky");
@@ -1226,7 +1230,9 @@ fn main() {
                 let turn = Place(std::array::from_fn(|i| [right[i], up[i], -forward[i], 0.0]));
                 let space = game.hand.space(t, camera.degrees(), config.view_bobbing, config.damage_tilt);
                 let arm = |left: bool, place: &Place, draw: &mut draw::Draw| mobs::arm(&models, &entity_types[player_type], my_skin, left, &space.mul(place), &turn, lit, draw);
-                if let Some(map) = game.map_in(1) {
+                let hands = game.hands_shown();
+                if !hands[1] {
+                } else if let Some(map) = game.map_in(1) {
                     let (place, under) = game.hand.small_map(t, true);
                     arm(true, &under, &mut draw);
                     paper.held(map, &space.mul(&place), lit, &mut draw);
@@ -1234,7 +1240,8 @@ fn main() {
                     let place = space.mul(&game.hand.item(t, game.use_pose(1), game.held(1), true));
                     things::item(&mut draw, &uses, &models, &moving_now, id, things::Where::OwnLeft, &place, &turn, lit);
                 }
-                match game.shown(0) {
+                match game.shown(0).filter(|_| hands[0]) {
+                    _ if !hands[0] => {}
                     Some(_) if game.map_in(0).is_some() => {
                         let map = game.map_in(0).unwrap();
                         let place = if game.shown(1).is_none() {

@@ -174,6 +174,8 @@ pub struct Game {
     pub words: Arc<HashMap<String, String>>,
     /// The entity the crosshair is on, nearer than any block.
     pub entity_target: Option<i32>,
+    /// The entity aimed at lives (Hud.extractCrosshair).
+    pub aims_alive: bool,
     /// Where on it.
     entity_at: Option<[f64; 3]>,
     /// Kinds of damage and records by the server's numbers.
@@ -303,6 +305,7 @@ impl Game {
             slot_changed: Instant::now(),
             words,
             entity_target: None,
+            aims_alive: false,
             entity_at: None,
         }
     }
@@ -462,8 +465,10 @@ impl Game {
                 self.died.get_or_insert_default();
                 self.stop_playing();
             }
+            self.hand.dies();
             return;
         }
+        self.hand.lives();
         // The word that it happened comes a moment before the health that says so.
         self.dead &= now < self.died_at + 20;
         let mode = self.game_mode;
@@ -653,15 +658,19 @@ impl Game {
         let eye = player.eye(1.0);
         let (vel, flying, dropped) = (player.vel, player.flying, before[1] - player.pos[1]);
         // Speed widens the view (AbstractClientPlayer.getFieldOfViewModifier).
-        let (in_water, player_on_ground) = (player.eye_wet, player.on_ground);
+        let (in_water, player_on_ground, swimming) = (player.eye_wet, player.on_ground, player.swimming);
         let pace = if self.body.usual_speed == 0.0 { 1.0 } else { player.walk_speed * if sprinting { 1.3 } else { 1.0 } / self.body.usual_speed };
         let mut wide = (pace + 1.0) / 2.0 * if flying { 1.1 } else { 1.0 };
-        if let Using::Bow(t) = self.use_pose(self.using_hand) {
-            wide *= 1.0 - (t / 20.0).min(1.0).powi(2) * 0.15;
-        }
-        if self.scoping() {
-            wide = 0.1;
-        }
+        // Java counts the tick of use that begins as used by now; here it is counted a tick later.
+        let bow = if let Using::Bow(t) = self.use_pose(self.using_hand) {
+            wide *= 1.0 - ((t + 1.0) / 20.0).min(1.0).powi(2) * 0.15;
+            true
+        } else {
+            false
+        };
+        // The scale of the effect applies to all of it but the spyglass's, before the smoothing and the clamp
+        // (Camera.tickFov).
+        let wide = if !bow && self.scoping() { 0.1 } else { 1.0 + (wide - 1.0) * self.settings.fov_effects };
         self.wide = [self.wide[1], self.wide[1] + (wide.clamp(0.1, 1.5) - self.wide[1]) * 0.5];
         if flags != self.sent_input {
             self.sent_input = flags;
@@ -678,7 +687,8 @@ impl Game {
         let off = self.screens.slot(OFF_HAND).map(|s| s.item);
         // LocalPlayer.isHandsBusy: rowing.
         let busy = self.vehicle.as_ref().is_some_and(|v| v.kind == vehicle::Kind::Boat) && flags & 15 != 0;
-        self.hand.tick(held, off, speed, vel, moved, on_ground, [rot.1, rot.0], busy);
+        // AbstractClientPlayer.updateBob: no pace in the air or while swimming.
+        self.hand.tick(held, off, speed, vel, moved, on_ground && !swimming, [rot.1, rot.0], busy);
         // LocalPlayer.sendPosition.
         self.since_pos += 1;
         let d: f64 = (0..3).map(|i| (pos[i] - self.sent_pos[i]).powi(2)).sum();
@@ -729,6 +739,7 @@ impl Game {
         let blind = self.free_camera || self.watching.is_some();
         self.target = if blind { None } else { player::ray(eye, self.look_vector(), reach, world, blocks) };
         (self.entity_target, self.entity_at) = if blind { None } else { self.aimed_entity(eye, entities, types) }.unzip();
+        self.aims_alive = self.entity_target.and_then(|id| entities.lock().ok()?.map.get(&id)?.health()).is_some_and(|(h, _)| h > 0.0);
         // The entity is in front: no block is aimed at.
         if self.entity_target.is_some() {
             self.target = None;
@@ -1156,6 +1167,8 @@ impl Game {
         let t = self.use_ticks as f32;
         match item.key.as_str() {
             "bow" => Using::Bow(t),
+            // BrushItem.USE_DURATION is 200; the tick of use that begins is already counted in Java.
+            "brush" => Using::Brush((199.0 - t).max(0.0)),
             k if k.ends_with("_spear") => Using::Lance(t),
             "trident" => Using::Spear(t),
             "crossbow" => Using::Crossbow(t * 25.0 / self.loading(hand)),
@@ -1386,7 +1399,7 @@ impl Game {
                     && let Some(i) = item.filter(|i| i.places)
                 {
                     self.placed(&i, &hit, world, blocks);
-                    self.hand.used();
+                    self.hand.used(hand);
                 }
                 return;
             }
@@ -1413,6 +1426,7 @@ impl Game {
         let (yaw, pitch) = self.sent_rot;
         self.send(play::Serverbound::UseItem(play::UseItem { hand, sequence: self.sequence, yaw, pitch }));
         if item.held && !loaded {
+            self.hand.used(hand);
             // A little longer than the server takes, so it has finished.
             self.use_ticks = 0;
             self.using_hand = hand;
@@ -1431,6 +1445,7 @@ impl Game {
             }
         } else if item.key.ends_with("_book") && item.key != "enchanted_book" && item.key != "knowledge_book" {
             self.swing(hand);
+            self.hand.used(hand);
             // One that is written is opened by the server.
             if item.key == "writable_book" {
                 let at = if hand == 0 { i32::from(self.slot) } else { 40 };
@@ -1439,7 +1454,16 @@ impl Game {
             }
         } else if self.does(&item.key, hand, sneaking, world, blocks, models) {
             self.swing(hand);
+            self.hand.used(hand);
         }
+    }
+
+    /// FirstPersonHandsAndItemsRenderer.evaluateWhichHandsToRender: a bow or crossbow keeps the other hand down.
+    pub fn hands_shown(&self) -> [bool; 2] {
+        let bowlike = |h: i32| self.in_hand(h).is_some_and(|i| i.key == "bow" || i.key == "crossbow");
+        let charged = [0, 1].map(|h| self.in_hand(h).is_some_and(|i| i.key == "crossbow") && self.held(h).loaded);
+        let using = self.using.map(|_| (self.using_hand, bowlike(self.using_hand)));
+        crate::hand::hands_shown(bowlike(0) || bowlike(1), using, charged)
     }
 
     /// Shows a block where it will be, if there is room (BlockItem.place); the server says if not.
@@ -1605,7 +1629,8 @@ impl Game {
             }
             P::LevelEvent(p) => self.level_event(&p, (blocks, models), particles),
             P::LevelParticles(p) => self.level_particles(&p, models, particles),
-            P::DamageEvent(p) => self.hurt_by(p.source_type),
+            // LivingEntity.handleDamageEvent: only one's own hurt is heard here; the server sends the rest.
+            P::DamageEvent(p) if p.id == self.entity_id => self.hurt_by(p.source_type),
             // PlayerEvent 9: what was being eaten is eaten; held on, the next one starts.
             P::EntityEvent(p) => {
                 // LivingEntity.onKineticHit: the spear held out has met somebody.
@@ -1919,7 +1944,7 @@ impl Game {
 
     /// The HUD and any open screen. `t`: how far into the tick; `list`: show the players; `pad`: what
     /// only the GamePad shows, if the inventory is there; `covered`: a menu is over it.
-    pub fn draw(&self, c: &mut Canvas, pad: Option<&mut Canvas>, t: f32, list: bool, covered: bool) {
+    pub fn draw(&self, c: &mut Canvas, pad: Option<&mut Canvas>, _t: f32, list: bool, covered: bool) {
         if self.player.is_none() {
             return;
         }
@@ -1929,10 +1954,12 @@ impl Game {
         let over = open && pad.is_none();
         let speed = self.held_item().map_or(4.0, |i| i.attack_speed);
         let crosshair = !self.free_camera && !over && !covered && (self.game_mode != SPECTATOR || self.peeks) && self.perspective == 0;
-        let ready = if self.settings.attack_indicator { self.hand.ready(speed, t) } else { 1.0 };
+        // Hud.extractCrosshair: as ready as it was at the tick; full, a slow weapon on something alive.
+        let ready = if self.settings.attack_indicator { self.hand.ready(speed, 0.0) } else { 1.0 };
+        let full = self.settings.attack_indicator && ready >= 1.0 && ((1.0 / f64::from(speed)) * 20.0) as f32 > 5.0 && self.aims_alive;
         // A drawn bow and the like look it in the hotbar too.
         let busy = [0, 1].map(|hand| self.shown(hand).filter(|id| self.uses.get(crate::look::item(*id) as usize).is_some_and(|u| ["bow_", "crossbow_", "fishing_rod_"].iter().any(|k| u.key.starts_with(k)))));
-        self.overlay.draw(c, &names, &self.screens, &self.effects, self.slot as usize, busy, self.game_mode, ready, &self.slot_changed, crosshair, &self.settings);
+        self.overlay.draw(c, &names, &self.screens, &self.effects, self.slot as usize, busy, self.game_mode, (ready, full), &self.slot_changed, crosshair, &self.settings);
         if let Some(pad) = pad {
             pad.waits.clone_from(&c.waits);
             pad.shade(0.0, 0.0, WIDTH, HEIGHT, [38, 38, 42, 255], [18, 18, 22, 255]);
