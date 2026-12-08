@@ -1000,7 +1000,7 @@ fn put_quad(pack: &mut Vec<u8>, q: &Quad) {
         pack.push((v * 8.0).round().clamp(0.0, 128.0) as u8);
     }
     pack.extend_from_slice(&q.layer.to_be_bytes());
-    pack.extend_from_slice(&[u8::from(q.tinted) | u8::from(q.translucent) << 1, q.dir, q.cull.unwrap_or(255), 0]);
+    pack.extend_from_slice(&[u8::from(q.tinted) | u8::from(q.translucent) << 1 | u8::from(q.flat) << 2, q.dir, q.cull.unwrap_or(255), 0]);
 }
 
 /// The creative inventory's tabs: title, icon, where the tab is, and its plain items (those that are

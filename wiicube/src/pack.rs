@@ -104,6 +104,8 @@ pub struct Quad {
     pub translucent: bool,
     pub dir: u8,
     pub cull: u8,
+    /// Without ambient occlusion (the model's "ambientocclusion": false).
+    pub flat: bool,
 }
 
 /// Every state's look and the quads they are made of.
@@ -814,6 +816,7 @@ fn quad(q: &[u8]) -> Quad {
         translucent: q[34] & 2 != 0,
         dir: q[35],
         cull: q[36],
+        flat: q[34] & 4 != 0,
     }
 }
 

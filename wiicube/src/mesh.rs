@@ -22,8 +22,22 @@ const SHADE: [u32; 6] = [256, 128, 154, 154, 205, 205];
 const NETHER_SHADE: [u32; 6] = [230, 230, 154, 154, 205, 205];
 /// Whether the level is lit like the Nether.
 pub static NETHER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// Light left at a corner with 3, 2, 1 or 0 solid blocks around it (ambient occlusion), of 256.
-const AO: [u16; 4] = [115, 166, 210, 256];
+/// Light left at a corner with 0 to 4 of its cells full blocks (ambient occlusion), of 256: the mean of
+/// their shade brightness, 0.2 for a full collision shape and 1 for anything else (BlockModelLighter).
+const AO: [u16; 5] = [256, 205, 154, 102, 51];
+/// What the lighting needs to know of each block state, a bit each; set once the pack is read.
+pub struct States {
+    /// Its collision shape is a full block (isCollisionShapeFullBlock): glass and leaves darken corners
+    /// too, soul sand doesn't.
+    pub full: Vec<u64>,
+    /// It gives light, and so is lit flat (ModelBlockRenderer: no occlusion on what glows).
+    pub glows: Vec<u64>,
+}
+pub static STATES: std::sync::OnceLock<States> = std::sync::OnceLock::new();
+
+fn bit(bits: &[u64], s: u16) -> bool {
+    bits.get(usize::from(s) >> 6).is_some_and(|w| w >> (s & 63) & 1 != 0)
+}
 /// The kinds that hide the face next to them.
 const HIDES: u32 = 1 << K_SOLID | 1 << K_BELOW | 1 << K_MISSING;
 /// 17 × 12 / n: turns a sum of n light levels into the 0..255 the vertex holds, times 12.
@@ -46,26 +60,48 @@ fn mean(sum: u32, n: usize) -> [u8; 2] {
     [((sum >> 16) * MEAN[n] / 12) as u8, ((sum & 0xFFFF) * MEAN[n] / 12) as u8]
 }
 
-/// The light and occlusion at a side's four corners (bit 0: far along the next axis, bit 1: along
-/// the one after): the two blocks beside the corner and the one diagonal, in the layer the side
-/// looks into. Solid ones darken it and give no light; the others are averaged in.
-fn side_corners(cells: &Cells, i: usize, d: usize) -> [Corner; 4] {
+/// Whether the cell's block has a full collision shape (below the world and missing chunks don't count).
+fn full(cells: &Cells, k: usize) -> bool {
+    !matches!(cells.kind[k], K_BELOW | K_MISSING) && STATES.get().is_some_and(|f| bit(&f.full, cells.state[k]))
+}
+
+/// The cell one further in direction `d`, if the padded section holds it.
+fn beyond(k: usize, d: usize) -> Option<usize> {
+    let at = match AXIS[d] {
+        0 => k % N,
+        1 => k / (N * N),
+        _ => k / N % N,
+    };
+    let to = at.checked_add_signed(STEP[d].signum())?;
+    (to < N).then(|| k.wrapping_add_signed(STEP[d]))
+}
+
+/// The light and occlusion at the four corners of a side facing `d` (bit 0: far along the next axis,
+/// bit 1: along the one after), as BlockModelLighter.prepareQuadAmbientOcclusion has them. A face on
+/// the block's side (`cubic`) looks at the layer in front of it, one inside the block at its own: the
+/// two cells beside the corner, the diagonal one (or, when neither side lets light through, the first
+/// side again) and the one in the middle, their light blended (LightCoordsUtil.smoothBlend) and their
+/// shade brightness averaged.
+fn side_corners(cells: &Cells, i: usize, d: usize, cubic: bool) -> [Corner; 4] {
     let front = i.wrapping_add_signed(STEP[d]);
-    let light = spread(if cells.kind[front] == K_MISSING { cells.light[i] } else { cells.light[front] });
+    let sample = if cubic { front } else { i };
+    let at = if cells.kind[front] == K_MISSING || cells.kind[front] == K_SOLID { i } else { front };
+    let center = cells.light[at];
+    // Around a lit middle, a dark cell (a solid block) takes its light, and a skyless one its sky.
+    let bright = center >> 4 > 2 || center & 15 > 2;
+    let blend = |l: u8| if !bright { l } else if l == 0 { center } else if l >> 4 == 0 { l | center & 0xF0 } else { l };
+    let middle = usize::from(full(cells, sample));
     let (a, b) = (STRIDE[(AXIS[d] + 1) % 3], STRIDE[(AXIS[d] + 2) % 3]);
+    // isLightPermeable (anything but an opaque block) of the cell past a side one, out the way the face
+    // looks; at the edge of what was copied, the side cell itself.
+    let open = |k: usize| cells.kind[beyond(k, d).unwrap_or(k)] != K_SOLID;
     std::array::from_fn(|c| {
         let (sa, sb) = (if c & 1 != 0 { a } else { -a }, if c & 2 != 0 { b } else { -b });
-        let around = [front.wrapping_add_signed(sa), front.wrapping_add_signed(sb), front.wrapping_add_signed(sa + sb)];
-        let [s1, s2, s3] = around.map(|k| cells.kind[k] == K_SOLID);
-        let s3 = (s1 && s2) || s3;
-        let (mut sum, mut n) = (light, 1);
-        for (blocked, k) in [(s1, around[0]), (s2, around[1]), (s3, around[2])] {
-            if !blocked && cells.kind[k] != K_MISSING {
-                sum += spread(cells.light[k]);
-                n += 1;
-            }
-        }
-        Corner { light: mean(sum, n), ao: AO[3 - (usize::from(s1) + usize::from(s2) + usize::from(s3))] }
+        let (k1, k2) = (sample.wrapping_add_signed(sa), sample.wrapping_add_signed(sb));
+        let k3 = if open(k1) || open(k2) { sample.wrapping_add_signed(sa + sb) } else { k1 };
+        let sum = spread(center) + spread(blend(cells.light[k1])) + spread(blend(cells.light[k2])) + spread(blend(cells.light[k3]));
+        let shade = usize::from(full(cells, k1)) + usize::from(full(cells, k2)) + usize::from(full(cells, k3)) + middle;
+        Corner { light: mean(sum, 4), ao: AO[shade] }
     })
 }
 
@@ -231,24 +267,41 @@ impl SectionMesher {
                         }
                         mesh_fluid(models, cells, i, base, look.fluid, tints, if look.fluid.is_water() { translucent } else { &mut opaque[6] });
                     }
-                    // Each side's occlusion and light at its four corners, when a quad needs them.
-                    let mut sides: [Option<[Corner; 4]>; 6] = [None; 6];
+                    // Each side's occlusion and light at its four corners, when a quad needs them: on the
+                    // block's side, and inside it.
+                    let mut sides: [Option<[Corner; 4]>; 12] = [None; 12];
+                    let glows = STATES.get().is_some_and(|f| bit(&f.glows, cells.state[i]));
                     let pick = |n: u32| Random::new(place_seed(corner[0] + x as i32, corner[1] + y as i32, corner[2] + z as i32)).below(n as i32) as u32;
                     for q in models.quads(&look, pick) {
-                        let at = if q.cull < 6 {
-                            let d = q.cull as usize;
-                            if hidden & 1 << d != 0 {
-                                continue;
-                            }
-                            let side = sides[d].get_or_insert_with(|| side_corners(cells, i, d));
-                            let (a, b) = ((AXIS[d] + 1) % 3, (AXIS[d] + 2) % 3);
-                            // Which corner of the side a quad's corner is nearest to.
-                            std::array::from_fn(|k| side[usize::from(q.pos[k][a] >= 192) | usize::from(q.pos[k][b] >= 192) << 1])
-                        } else {
-                            // Inside the block; one too thick to hold light takes its neighbour's.
+                        if q.cull < 6 && hidden & 1 << q.cull != 0 {
+                            continue;
+                        }
+                        let d = usize::from(q.dir.min(5));
+                        // On the block's side: every corner on the plane it faces.
+                        let edge = if d & 1 == 0 { 256 } else { 128 };
+                        let cubic = q.cull < 6 || q.pos.iter().all(|p| p[AXIS[d]] == edge);
+                        let at = if q.flat || glows {
+                            // Lit flat, by the cell in front on the side, else its own; one too thick
+                            // to hold light takes its neighbour's.
                             let own = cells.light[i];
-                            let l = if own == 0 { cells.light[i.wrapping_add_signed(STEP[q.dir as usize])] } else { own };
+                            let front = cells.light[i.wrapping_add_signed(STEP[d])];
+                            let l = if cubic && cells.kind[i.wrapping_add_signed(STEP[d])] != K_MISSING || own == 0 { front } else { own };
                             [Corner { light: mean(spread(l), 1), ao: 256 }; 4]
+                        } else {
+                            let side = sides[d + 6 * usize::from(!cubic)].get_or_insert_with(|| side_corners(cells, i, d, cubic));
+                            let (a, b) = ((AXIS[d] + 1) % 3, (AXIS[d] + 2) % 3);
+                            // The four corners weighed by where each of the quad's lies on the side.
+                            std::array::from_fn(|k| {
+                                let f = |v: u16| f32::from(v.clamp(128, 256) - 128) / 128.0;
+                                let (u, v) = (f(q.pos[k][a]), f(q.pos[k][b]));
+                                let w = [(1.0 - u) * (1.0 - v), u * (1.0 - v), (1.0 - u) * v, u * v];
+                                let (mut l, mut o) = ([0.0f32; 2], 0.0f32);
+                                for (c, w) in side.iter().zip(w) {
+                                    l = [l[0] + f32::from(c.light[0]) * w, l[1] + f32::from(c.light[1]) * w];
+                                    o += f32::from(c.ao) * w;
+                                }
+                                Corner { light: l.map(|x| (x + 0.5) as u8), ao: (o + 0.5) as u16 }
+                            })
                         };
                         let pos = q.pos.map(|p| [base[0].wrapping_add(p[0]), base[1].wrapping_add(p[1]), base[2].wrapping_add(p[2])]);
                         let tint = if q.tinted { pos.map(|p| tints.at(cells, look.tint, p)) } else { [[255; 3]; 4] };

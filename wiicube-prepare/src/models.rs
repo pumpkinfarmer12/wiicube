@@ -23,6 +23,8 @@ pub struct Quad {
     pub dir: u8,
     /// The neighbour that hides it when solid.
     pub cull: Option<u8>,
+    /// Its model says "ambientocclusion": false: lit flat, without darkened corners.
+    pub flat: bool,
 }
 
 /// How a model sits in an inventory slot.
@@ -43,6 +45,8 @@ pub struct Model {
     /// How it is held and lies about, by name; the child's say wins.
     pub display: Map<String, Value>,
     pub generated: bool,
+    /// "ambientocclusion", the child's say winning.
+    pub ao: Option<bool>,
 }
 
 pub struct Models {
@@ -69,6 +73,9 @@ impl Models {
             let Some(id) = next.take() else { break };
             model.generated |= strip(&id) == "builtin/generated";
             let Some(m) = self.get(&id) else { break };
+            if model.ao.is_none() {
+                model.ao = m.get("ambientocclusion").and_then(Value::as_bool);
+            }
             if let Some(t) = m.get("textures").and_then(Value::as_object) {
                 for (k, v) in t {
                     // A name, or (26.x) an object with the name in `sprite`.
@@ -177,7 +184,7 @@ pub fn plain_box(lo: [f64; 3], hi: [f64; 3], texture: &str, textures: &mut Textu
     (0..6)
         .map(|d| {
             let pos = corners(lo, hi, d);
-            Quad { pos, uv: pos.map(|p| project(d, p)), layer, tinted: false, translucent: false, dir: d as u8, cull: None }
+            Quad { pos, uv: pos.map(|p| project(d, p)), layer, tinted: false, translucent: false, dir: d as u8, cull: None, flat: false }
         })
         .collect()
 }
@@ -249,6 +256,7 @@ pub fn bake(model: &Model, turn: [f64; 3], uvlock: bool, textures: &mut Textures
                 translucent: textures.translucent[layer as usize],
                 dir: shade.map_or(dir, |d| d as u8),
                 cull,
+                flat: model.ao == Some(false),
             };
             match large {
                 Some((px, w)) => cut(&q, &tex, &px, w, textures, &mut out),

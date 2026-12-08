@@ -433,6 +433,17 @@ fn main() {
         item_entity: entity_types.iter().position(|t| t.name == "item").unwrap_or(0) as i32,
     });
     let kinds = models.looks.iter().map(|l| l.kind as u8).collect();
+    let mut states = mesh::States { full: vec![0u64; models.looks.len().div_ceil(64)], glows: vec![0u64; models.looks.len().div_ceil(64)] };
+    for s in 0..models.looks.len() {
+        let boxes = blocks.collision(s as u16);
+        if boxes.len() == 1 && boxes[0] == [0.0, 0.0, 0.0, 1.0, 1.0, 1.0] {
+            states.full[s >> 6] |= 1 << (s & 63);
+        }
+        if blocks.physics.get(s).is_some_and(|p| p.emission > 0) {
+            states.glows[s >> 6] |= 1 << (s & 63);
+        }
+    }
+    let _ = mesh::STATES.set(states);
     let world = Arc::new(RwLock::new(world::World::new(kinds, light.to_vec())));
     particles.few = config.particles;
     tooltip::paintings(&models.pictures);
