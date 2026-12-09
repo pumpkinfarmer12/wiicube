@@ -28,6 +28,7 @@ body:
     id: version
     attributes:
       label: Version or commit
+      description: Bottom left of the title screen, for example WiiCube 0.1.0.
     validations:
       required: true
   - type: input
