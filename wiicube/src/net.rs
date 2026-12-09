@@ -661,6 +661,10 @@ fn play(c: &mut Split, who: &(String, u128), known: &Known, entities: &Entities,
     let mut report = Instant::now();
     // What the network thread does besides waiting, for the log.
     let mut handled = Duration::ZERO;
+    // The server's game time when the report began and as last heard, for how many ticks a second it
+    // makes; and a ping on its way (ServerboundPingRequestPacket, which Java's debug chart sends too: the
+    // server answers it at once, so the time back is the network's and what waits ahead of it here).
+    let (mut game_time, mut pinged, mut pings) = (None::<((Instant, i64), (Instant, i64))>, None::<Instant>, Vec::new());
     let counters = match &c.reader {
         Tap::Net(r) => Some(r.counters.clone()),
         Tap::Local(_) => None,
@@ -673,6 +677,12 @@ fn play(c: &mut Split, who: &(String, u128), known: &Known, entities: &Entities,
         let (id, body) = c.recv()?;
         let handling = Instant::now();
         let reply = match id {
+            cb::PONG_RESPONSE => {
+                if let Some(sent) = pinged.take() {
+                    pings.push(sent.elapsed());
+                }
+                None
+            }
             cb::KEEP_ALIVE | cb::PING => match play::Clientbound::decode(id, &body).map_err(err)? {
                 play::Clientbound::KeepAlive(p) => Some(play::Serverbound::KeepAlive(p)),
                 play::Clientbound::Ping(p) => Some(play::Serverbound::Pong(p)),
@@ -957,6 +967,8 @@ fn play(c: &mut Split, who: &(String, u128), known: &Known, entities: &Entities,
                     false => registries.clocks.get(c.clock as usize).is_some_and(|n| n == "minecraft:overworld"),
                 };
                 if let Ok(play::Clientbound::SetTime(p)) = play::Clientbound::decode(id, &body) {
+                    let heard = (Instant::now(), p.game_time);
+                    game_time = Some((game_time.map_or(heard, |g| g.0), heard));
                     if let Some(clock) = p.clocks.iter().find(wanted) {
                         let _ = status.send(FromNet::Time { ticks: clock.total_ticks, rate: clock.rate });
                     }
@@ -1059,7 +1071,32 @@ fn play(c: &mut Split, who: &(String, u128), known: &Known, entities: &Entities,
             c.send(&reply.encode()).map_err(err)?;
         }
         handled += handling.elapsed();
-        if report.elapsed() >= Duration::from_secs(5) && chunks > 0 {
+        let due = report.elapsed() >= Duration::from_secs(5);
+        if due {
+            // The server's ticks a second, and the times pings took.
+            let mut line = String::new();
+            if let Some(((t0, g0), (t1, g1))) = game_time
+                && t1 > t0
+            {
+                line += &format!("server: {:.1} ticks a second", (g1 - g0) as f64 / (t1 - t0).as_secs_f64());
+            }
+            if !pings.is_empty() {
+                let ms: Vec<u128> = pings.iter().map(Duration::as_millis).collect();
+                line += &format!("{}ping {} ms (up to {})", if line.is_empty() { "" } else { "; " }, ms.iter().sum::<u128>() / ms.len() as u128, ms.iter().max().unwrap_or(&0));
+            } else if let Some(sent) = pinged {
+                line += &format!("{}no answer to a ping for {} ms", if line.is_empty() { "" } else { "; " }, sent.elapsed().as_millis());
+            }
+            if !line.is_empty() {
+                let _ = status.send(FromNet::Status(line));
+            }
+            game_time = game_time.map(|g| (g.1, g.1));
+            pings.clear();
+            if pinged.is_none() && counters.is_some() && c.writer.lock().is_ok_and(|l| l.stage == Stage::Playing) {
+                pinged = Some(Instant::now());
+                c.send(&play::Serverbound::PingRequest(horizon_protocol::packets::status::Ping { time: i64::from(sys::seconds()) }).encode()).map_err(err)?;
+            }
+        }
+        if due && chunks > 0 {
             let _ = status.send(FromNet::Status(format!(
                 "{chunks} chunks, {} KiB, decoding {:.1} ms each; {light_updates} light updates ({light_failed} unreadable)",
                 bytes / 1024,
@@ -1079,6 +1116,8 @@ fn play(c: &mut Split, who: &(String, u128), known: &Known, entities: &Entities,
                 )));
             }
             handled = Duration::ZERO;
+        }
+        if due {
             report = Instant::now();
         }
     }

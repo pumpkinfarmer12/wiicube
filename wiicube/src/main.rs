@@ -765,7 +765,8 @@ fn main() {
         }
         parts.done("news");
         let now = Instant::now();
-        let dt = now.duration_since(last).as_secs_f32().min(0.1);
+        let elapsed = now.duration_since(last).as_secs_f32();
+        let dt = elapsed.min(0.1);
         last = now;
         let (pad, touched) = if DEMO {
             script.read()
@@ -1024,10 +1025,12 @@ fn main() {
         away = idle;
         controls.merge(if idle || was_away { Controls::idle() } else { now_controls });
         parts.done("input");
-        // Ticks at 20 a second; looking and drawing every frame, between ticks.
-        tick_time += dt;
-        while tick_time >= TICK {
-            tick_time -= TICK;
+        // Ticks at 20 a second; looking and drawing every frame, between ticks. Minecraft.runTick: after a
+        // slow frame, up to ten to catch up (the rest is lost); fewer, and the world goes slow after every hitch.
+        tick_time += elapsed;
+        let due = (tick_time / TICK) as u32;
+        tick_time -= due as f32 * TICK;
+        for _ in 0..due.min(10) {
             age = age.wrapping_add(1);
             let w = world.read().unwrap();
             if playing {
