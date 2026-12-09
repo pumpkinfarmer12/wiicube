@@ -119,6 +119,9 @@ pub struct Counters {
     pub sent: AtomicI64,
     pub bytes_in: AtomicI64,
     pub bytes_out: AtomicI64,
+    /// Nanoseconds spent decrypting and inflating what came in.
+    pub decrypt_ns: AtomicI64,
+    pub inflate_ns: AtomicI64,
 }
 
 pub struct ConnReader {
@@ -488,7 +491,10 @@ impl ConnReader {
         }
         let frame = self.start + prefix..self.start + wanted;
         self.start = frame.end;
-        Ok(match self.packet(frame)? {
+        let began = std::time::Instant::now();
+        let packet = self.packet(frame)?;
+        self.counters.inflate_ns.fetch_add(began.elapsed().as_nanos() as i64, Ordering::Relaxed);
+        Ok(match packet {
             Some(packet) => {
                 self.counters.received.fetch_add(1, Ordering::Relaxed);
                 Next::Packet(packet)
@@ -571,7 +577,9 @@ impl ConnReader {
             .fetch_add(n as i64, Ordering::Relaxed);
         let data = &mut self.buffer[self.end..self.end + n];
         if let Some(c) = &mut self.decrypt {
+            let began = std::time::Instant::now();
             c.decrypt(data);
+            self.counters.decrypt_ns.fetch_add(began.elapsed().as_nanos() as i64, Ordering::Relaxed);
         }
         self.end += n;
         Ok(n)

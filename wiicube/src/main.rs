@@ -496,6 +496,8 @@ fn main() {
     let begun = Instant::now();
     let mut last = Instant::now();
     let (mut frames, mut second, mut busy, mut fps_text) = (0u32, Instant::now(), 0.0f32, String::new());
+    // The longest frame of the second, and how many took longer than a 60th.
+    let (mut worst, mut slow) = (0.0f32, 0u32);
     let mut seconds = 0u32;
     let mut foreground = true;
     let (mut skybox, mut min_y, mut flat) = (Skybox::Overworld, -64, false);
@@ -549,11 +551,14 @@ fn main() {
             say!("gave them up{}", if still { "" } else { ", with somebody still at work" });
             sys::flush();
             unsafe { proc_ui::draw_done_release() };
+            say!("released");
+            sys::flush();
             continue;
         }
         if status != proc_ui::Status::IN_FOREGROUND {
             if status != last_status {
                 say!("system: {}", status.0);
+                sys::flush();
                 last_status = status;
             }
             continue;
@@ -1209,6 +1214,9 @@ fn main() {
                 rod: std::array::from_fn(|i| camera.eye[i] + forward[i] * 0.8 + right[i] * 0.45 - up[i] * 0.2),
                 paper: &paper,
                 board: &game.overlay,
+                // LevelExtractor: the render distance over 8, from 1 to 2.5 (times the
+                // entity distance setting, 100%).
+                view_scale: f64::from(view_blocks / 16.0 / 8.0).clamp(1.0, 2.5),
             };
             fixtures.prepare(&seen, &scene, &mut draw);
             let names = on_pad || !game.screens.is_open() && !menu_open;
@@ -1420,7 +1428,10 @@ fn main() {
             ui.render(&images.atlas, 0, true);
         }
         parts.done("drawing");
-        busy += now.elapsed().as_secs_f32() * 1000.0;
+        let took = now.elapsed().as_secs_f32() * 1000.0;
+        busy += took;
+        worst = worst.max(took);
+        slow += u32::from(took > 1000.0 / 60.0);
         gfx.swap(own_picture);
         frame += 1;
 
@@ -1433,7 +1444,7 @@ fn main() {
             if seconds.is_multiple_of(5) && playing {
                 let meshes = || chunks.iter().flat_map(|(_, sections)| sections.iter().flatten());
                 say!(
-                    "{frames} fps ({work:.1} ms of work a frame), at {:.0} {:.0} {:.0}; drawing {} sections, {} K vertices; keeping {} ({} MiB); {} MiB free, {} MiB in small pieces",
+                    "{frames} fps ({work:.1} ms of work a frame, {slow} over 16.7, the longest {worst:.1}), at {:.0} {:.0} {:.0}; drawing {} sections, {} K vertices; keeping {} ({} MiB); {} MiB free, {} MiB in small pieces",
                     camera.eye[0],
                     camera.eye[1],
                     camera.eye[2],
@@ -1446,10 +1457,10 @@ fn main() {
                 );
             }
             if seconds.is_multiple_of(5) && playing {
-                say!("a frame's work, ms:{}", parts.tell(frames));
+                say!("a frame's work, ms:{}; {} entities near, {} drawn; {} block entities drawn", parts.tell(frames), entity_renderer.near, entity_renderer.drawn, fixtures.drawn);
             }
             parts.clear();
-            (drawn_total, drawn_vertices, frames, busy, second) = (0, 0, 0, 0.0, Instant::now());
+            (drawn_total, drawn_vertices, frames, busy, second, worst, slow) = (0, 0, 0, 0.0, Instant::now(), 0.0, 0);
         }
     }
     say!("exiting");

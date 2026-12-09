@@ -116,7 +116,9 @@ impl Place {
     }
 
     pub fn pose(p: [f32; 3], turn: [f32; 3], scale: [f32; 3]) -> Place {
-        let ((sx, cx), (sy, cy), (sz, cz)) = (turn[0].sin_cos(), turn[1].sin_cos(), turn[2].sin_cos());
+        // Most parts aren't turned some way, and the console's sines are slow.
+        let sin_cos = |a: f32| if a == 0.0 { (0.0, 1.0) } else { a.sin_cos() };
+        let ((sx, cx), (sy, cy), (sz, cz)) = (sin_cos(turn[0]), sin_cos(turn[1]), sin_cos(turn[2]));
         let m = [
             [cz * cy, cz * sy * sx - sz * cx, cz * sy * cx + sz * sx],
             [sz * cy, sz * sy * sx + cz * cx, sz * sy * cx - cz * sx],

@@ -1135,8 +1135,22 @@ fn seat(on: &Entity, on_type: &EntityType, e: &Entity, ty: &EntityType, there: O
     [p[0] + at[0] * c + at[2] * s, p[1] + at[1] - deep, p[2] + at[2] * c - at[0] * s]
 }
 
-/// How far entities are drawn, in blocks.
+/// How far entities are drawn at most, in blocks: nearer than Java's for big ones, for the console's sake.
 const REACH: f64 = 64.0;
+
+/// Entity.shouldRenderAtSqrDistance and its overrides: as far as 64 times the box's average side, by
+/// how far the view reaches.
+fn java_reach(e: &Entity, ty: &EntityType, view_scale: f64) -> f64 {
+    let [w, h] = e.size(ty);
+    let side = f64::from(w + w + h) / 3.0;
+    let side = match ty.name.as_str() {
+        "item_frame" | "glow_item_frame" => 16.0,
+        "arrow" | "spectral_arrow" | "trident" => side * 10.0,
+        _ if side.is_nan() => 1.0,
+        _ => side,
+    };
+    side * 64.0 * view_scale
+}
 /// A dragon and its crystals farther.
 const FAR: f64 = 160.0;
 
@@ -1167,6 +1181,8 @@ pub struct Scene<'a> {
     pub paper: &'a crate::maps::Paper<'a>,
     /// Teams and scores, for players' names.
     pub board: &'a crate::overlay::Overlay,
+    /// Entity.viewScale: how far the view reaches, as entities' distances count it.
+    pub view_scale: f64,
 }
 
 impl Scene<'_> {
@@ -1193,11 +1209,14 @@ pub struct EntityRenderer {
     doll: Option<Box<Mob>>,
     /// Where it looks, as that catches up.
     looks: (f32, f32),
+    /// Last frame's: how many were near enough to draw, and how many were in sight. For the log.
+    pub near: usize,
+    pub drawn: usize,
 }
 
 impl EntityRenderer {
     pub fn new(types: Arc<Vec<EntityType>>, mobs: Mobs) -> EntityRenderer {
-        EntityRenderer { types, mobs, doll: None, looks: (0.0, 0.0) }
+        EntityRenderer { types, mobs, doll: None, looks: (0.0, 0.0), near: 0, drawn: 0 }
     }
 
     /// This frame's entities into `draw`. `me` is the player's own entity, `names` whether to write
@@ -1212,13 +1231,15 @@ impl EntityRenderer {
         // Shadows go together at the end, as names do: each way of drawing costs a change.
         let mut shadows: Vec<([f32; 3], f32, f32)> = Vec::new();
         let mut tags: Vec<([f32; 3], String, bool)> = Vec::new();
+        (self.near, self.drawn) = (0, 0);
         for (id, e) in &around.map {
             let Some(ty) = types.get(e.kind as usize) else { continue };
             let at = where_is(e, ty, &around, scene.partial);
-            let reach = if matches!(ty.stands, Stands::Dragon | Stands::Crystal) { FAR } else { REACH };
+            let reach = if matches!(ty.stands, Stands::Dragon | Stands::Crystal) { FAR } else { REACH.min(java_reach(e, ty, scene.view_scale)) };
             if (0..3).map(|i| (at[i] - f64::from(eye[i])).powi(2)).sum::<f64>() > reach * reach {
                 continue;
             }
+            self.near += 1;
             draw.phase(Phase::World);
             if e.leash.is_some() {
                 leads(e, ty, at, &around, scene, draw);
@@ -1243,6 +1264,7 @@ impl EntityRenderer {
             if !(reach == FAR || scene.sees(p, tall)) || !frustum.contains_box([p[0] - wide, p[1] - 0.5, p[2] - wide], [p[0] + wide, p[1] + tall + 1.0, p[2] + wide]) {
                 continue;
             }
+            self.drawn += 1;
             // Players' names show as their teams allow, with a score under them close by; others'
             // that should, or that are looked at.
             let (name, score) = if ty.category == 3 {

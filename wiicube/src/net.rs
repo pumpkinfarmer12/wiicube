@@ -659,12 +659,19 @@ fn play(c: &mut Split, who: &(String, u128), known: &Known, entities: &Entities,
     let (mut chunks, mut bytes, mut decode_time) = (0u64, 0u64, Duration::ZERO);
     let (mut light_updates, mut light_failed) = (0u64, 0u64);
     let mut report = Instant::now();
+    // What the network thread does besides waiting, for the log.
+    let mut handled = Duration::ZERO;
+    let counters = match &c.reader {
+        Tap::Net(r) => Some(r.counters.clone()),
+        Tap::Local(_) => None,
+    };
     // The player's own entity.
     let mut me = 0;
     // Who counts the messages.
     let mut talk: Option<Sender<Word>> = None;
     loop {
         let (id, body) = c.recv()?;
+        let handling = Instant::now();
         let reply = match id {
             cb::KEEP_ALIVE | cb::PING => match play::Clientbound::decode(id, &body).map_err(err)? {
                 play::Clientbound::KeepAlive(p) => Some(play::Serverbound::KeepAlive(p)),
@@ -1051,12 +1058,27 @@ fn play(c: &mut Split, who: &(String, u128), known: &Known, entities: &Entities,
         if let Some(reply) = reply {
             c.send(&reply.encode()).map_err(err)?;
         }
+        handled += handling.elapsed();
         if report.elapsed() >= Duration::from_secs(5) && chunks > 0 {
             let _ = status.send(FromNet::Status(format!(
                 "{chunks} chunks, {} KiB, decoding {:.1} ms each; {light_updates} light updates ({light_failed} unreadable)",
                 bytes / 1024,
                 decode_time.as_secs_f64() * 1000.0 / chunks as f64
             )));
+            // A second's worth: how busy the network thread is, and with what.
+            let seconds = report.elapsed().as_secs_f64();
+            let per_second = |ns: i64| ns as f64 / 1e6 / seconds;
+            if let Some(n) = &counters {
+                use std::sync::atomic::Ordering::Relaxed;
+                let _ = status.send(FromNet::Status(format!(
+                    "network, ms a second: handling {:.0}, decrypting {:.0}, inflating {:.0}; {:.0} KiB a second in",
+                    handled.as_secs_f64() * 1000.0 / seconds,
+                    per_second(n.decrypt_ns.swap(0, Relaxed)),
+                    per_second(n.inflate_ns.swap(0, Relaxed)),
+                    n.bytes_in.swap(0, Relaxed) as f64 / 1024.0 / seconds,
+                )));
+            }
+            handled = Duration::ZERO;
             report = Instant::now();
         }
     }

@@ -144,19 +144,47 @@ pub fn block_sides<'a>(draw: &mut Draw, quads: impl Iterator<Item = (&'a Quad, [
 
 /// A picture a pixel thick (ItemModelGenerator): its front and back, and a side wherever a pixel ends.
 /// `id` with its look; the mask has as many lines as the picture has texels.
+/// One side of a flat item: corners in the item's space, texels, and which way it looks.
+struct Side {
+    corners: [[f32; 3]; 4],
+    texels: [[f32; 2]; 4],
+    way: u8,
+}
+
+/// Flat items' sides, by item, worked out the first time each is drawn: a sword has dozens, and a
+/// crowd holds many.
+static SIDES: std::sync::Mutex<Vec<Option<std::sync::Arc<(f32, Vec<Side>)>>>> = std::sync::Mutex::new(Vec::new());
+
+/// ItemModelGenerator: the picture front and back, and a side along every run of pixel edges.
 fn flat(draw: &mut Draw, mask: &[u16; 16], id: i32, place: &Place, turn: &Place, light: [f32; 3]) {
     let [u0, v0, wide] = crate::pictures::at(id);
-    let fine = crate::pictures::fine(crate::look::item(id));
+    let item = crate::look::item(id);
+    let shape = {
+        let Ok(mut sides) = SIDES.lock() else { return };
+        let i = usize::try_from(item).unwrap_or(0);
+        if sides.len() <= i {
+            sides.resize_with(i + 1, || None);
+        }
+        sides[i].get_or_insert_with(|| std::sync::Arc::new(extrude(mask, crate::pictures::fine(item)))).clone()
+    };
+    let (side_of, list) = (&shape.0, &shape.1);
+    let texel = wide / side_of;
+    let colors = shades(place, turn).map(|s| lit(light, s));
+    for side in list {
+        let c = colors[usize::from(side.way)];
+        let v = std::array::from_fn(|i| Vertex::of(place.point(side.corners[i]), u0 + side.texels[i][0] * texel, v0 + side.texels[i][1] * texel, c));
+        draw.quad(Img::Atlas, Mode::Solid, v);
+    }
+}
+
+/// A flat item's sides, and how many texels a row of its picture has.
+fn extrude(mask: &[u16; 16], fine: Option<&[u32; 32]>) -> (f32, Vec<Side>) {
     // Texels, and how much of the image each is.
     let n = if fine.is_some() { 32 } else { 16 };
-    let (side_of, texel) = (n as f32, wide / n as f32);
+    let side_of = n as f32;
     let (back, front) = (7.5 / 16.0, 8.5 / 16.0);
-    let colors = shades(place, turn).map(|s| lit(light, s));
-    let mut side = |p: [[f32; 3]; 4], uv: [[f32; 2]; 4], way: usize| {
-        let c = colors[way];
-        let v = std::array::from_fn(|i| Vertex::of(place.point(p[i]), u0 + uv[i][0] * texel, v0 + uv[i][1] * texel, c));
-        draw.quad(Img::Atlas, Mode::Solid, v);
-    };
+    let mut out = Vec::new();
+    let mut side = |corners: [[f32; 3]; 4], texels: [[f32; 2]; 4], way: u8| out.push(Side { corners, texels, way });
     let (low, high) = (0.05, side_of - 0.05);
     let whole = [[low, high], [high, high], [high, low], [low, low]];
     side([[0.0, 0.0, front], [1.0, 0.0, front], [1.0, 1.0, front], [0.0, 1.0, front]], whole, 4);
@@ -184,7 +212,7 @@ fn flat(draw: &mut Draw, mask: &[u16; 16], id: i32, place: &Place, turn: &Place,
                 if dx == 0 {
                     let y = 1.0 - (line + i32::from(dy > 0)) as f32 / side_of;
                     let p = [[a / side_of, y, back], [b / side_of, y, back], [b / side_of, y, front], [a / side_of, y, front]];
-                    side(p, [[a, mid], [b, mid], [b, mid], [a, mid]], usize::from(dy > 0));
+                    side(p, [[a, mid], [b, mid], [b, mid], [a, mid]], u8::from(dy > 0));
                 } else {
                     let x = (line + i32::from(dx > 0)) as f32 / side_of;
                     let p = [[x, 1.0 - a / side_of, back], [x, 1.0 - b / side_of, back], [x, 1.0 - b / side_of, front], [x, 1.0 - a / side_of, front]];
@@ -193,6 +221,7 @@ fn flat(draw: &mut Draw, mask: &[u16; 16], id: i32, place: &Place, turn: &Place,
             }
         }
     }
+    (side_of, out)
 }
 
 fn glyph(atlas: &Interface, c: char) -> Option<&crate::pack::Glyph> {

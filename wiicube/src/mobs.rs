@@ -225,7 +225,7 @@ impl Mobs {
         self.rest(body);
         self.frame = body.frame;
         if let Some(m) = s.m {
-            horizon_mobs::pose(m, s.partial, &self.animations, &mut self.poses);
+                horizon_mobs::pose(m, s.partial, &self.animations, &mut self.poses);
         } else if let Some((parts, flags, way)) = s.stand {
             // ArmorStandModel.setupAnim
             let p = &mut self.poses;
@@ -316,19 +316,18 @@ impl Mobs {
         }
         // What hangs on the body hangs on its first model.
         let Some(body) = layers.first().and_then(|l| Some((l, which(s, l)?))).and_then(|(l, n)| bodies.get(l.models[n].0 as usize)) else { return };
-        self.armour(s, &root, light, t, draw);
         self.pose(body, s, &root);
         self.on_head(s, body, light, t, draw);
         self.held(s, body, &base, &root, light, t, draw);
-        let Some(m) = s.m else {
-            self.elytra(s, &base, light, t, draw);
-            return;
-        };
-        self.carried(s, m, body, &base, light, t, draw);
-        if m.avatar() {
-            self.person(s, m, body, &base, &root, light, t, draw);
+        if let Some(m) = s.m {
+            self.carried(s, m, body, &base, light, t, draw);
+            if m.avatar() {
+                self.person(s, m, body, &base, &root, light, t, draw);
+            }
         }
         self.elytra(s, &base, light, t, draw);
+        // Last: it poses its own models, and the body would have to be posed again after it.
+        self.armour(s, &root, light, t, draw);
     }
 
     /// HumanoidArmorLayer.

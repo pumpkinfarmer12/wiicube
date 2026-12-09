@@ -205,10 +205,13 @@ impl Sound {
 
     /// The sounds are over for good, and the mixer with them.
     pub fn end(&self) {
-        self.still(Say::End);
+        if self.still(Say::End) {
+            mixer_off();
+        }
     }
 
-    /// Silence, and no mixer until [`Sound::wake`]: the system gets the console without it.
+    /// Silence until [`Sound::wake`]. The mixer stays on, as WHB and SDL leave it: the system mutes a
+    /// game in the background by itself, and quitting it then is what nobody else does.
     pub fn rest(&self) {
         self.still(Say::Rest);
     }
@@ -219,15 +222,18 @@ impl Sound {
         }
     }
 
-    /// Has the sound thread let go of the mixer, and ends that.
-    fn still(&self, word: impl FnOnce(Sender<()>) -> Say) {
+    /// Has the sound thread let go of the mixer; false if it is still in the middle of something with it.
+    fn still(&self, word: impl FnOnce(Sender<()>) -> Say) -> bool {
         let (tx, rx) = queue::channel();
         self.say(word(tx));
         match rx.recv_timeout(Duration::from_secs(1)) {
-            // Still in the middle of something with it: taking it away then would be worse.
-            Err(RecvTimeoutError::Timeout) => crate::say!("the sound thread doesn't answer"),
+            // Taking the mixer away then would be worse.
+            Err(RecvTimeoutError::Timeout) => {
+                crate::say!("the sound thread doesn't answer");
+                false
+            }
             // Done; or there is no such thread any more.
-            _ => mixer_off(),
+            _ => true,
         }
     }
 

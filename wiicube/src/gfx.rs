@@ -3,13 +3,14 @@
 //! What lives across HOME-menu trips (command buffer pool, context states, shaders) is in the
 //! normal heap (MEM2). Color and depth buffers go in MEM1 and the scan buffers in the foreground
 //! bucket; both belong to the app only while it is in the foreground, so they are made in
-//! [`Gfx::acquire`] and dropped in [`Gfx::release`] (MEM1's frame heap is rolled back by state tag;
-//! in the bucket there is nothing but the two buffers, placed by hand).
+//! [`Gfx::acquire`] and dropped in [`Gfx::release`]. Both come from the system's own frame heaps and
+//! are rolled back by state tag, as WHBGfx and SDL do: whatever else is in them stays where it is.
 
 use std::alloc::{Layout, alloc_zeroed};
 use std::ptr;
 
 use cafe_sys::coreinit::foreground;
+
 use cafe_sys::coreinit::mem::{self, BaseHeapType, HeapHandle, frm_heap};
 use cafe_sys::gx2::context::{self, ContextState};
 use cafe_sys::gx2::enums::*;
@@ -38,6 +39,10 @@ pub struct Gfx {
     pub tv: Screen,
     pub drc: Screen,
     mem1: HeapHandle,
+    /// The foreground bucket's heap: the scan buffers.
+    bucket: HeapHandle,
+    /// Where they went is in the log.
+    told: bool,
 }
 
 fn leak_zeroed(size: usize, align: usize) -> *mut u8 {
@@ -155,17 +160,31 @@ impl Gfx {
             tv: Screen::new(TV_WIDTH, TV_HEIGHT, true),
             drc: Screen::new(DRC_WIDTH, DRC_HEIGHT, false),
             mem1: unsafe { mem::get_base_heap_handle(BaseHeapType::MEM1) },
+            bucket: unsafe { mem::get_base_heap_handle(BaseHeapType::FG) },
+            told: false,
         }
     }
 
     /// The app has the foreground: scan buffers, color and depth buffers, context states.
     pub fn acquire(&mut self) {
         unsafe {
-            let mut base: *mut core::ffi::c_void = ptr::null_mut();
-            let mut size = 0u32;
+            // The bucket's own heap, as WHB and SDL use it; Cemu's doesn't give out enough, and there the
+            // buffers are placed in the free area by hand.
+            let (mut base, mut size) = (ptr::null_mut(), 0u32);
             foreground::get_bucket_free_area(&mut base, &mut size);
-            let (mut at, end) = (base as u32, base as u32 + size);
+            let heap = !self.bucket.0.is_null() && frm_heap::get_allocatable_size_ex(self.bucket, SCAN_BUFFER_ALIGNMENT as i32) >= 12 << 20;
+            if heap {
+                frm_heap::record_state(self.bucket, HEAP_TAG);
+            }
+            if !self.told {
+                self.told = true;
+                crate::say!("scan buffers in the {}", if heap { "foreground heap" } else { "bucket's free area" });
+            }
+            let (bucket, mut at, end) = (self.bucket, base as u32, base as u32 + size);
             let mut place = |size: u32| {
+                if heap {
+                    return heap_alloc(bucket, size, SCAN_BUFFER_ALIGNMENT);
+                }
                 let p = at.next_multiple_of(SCAN_BUFFER_ALIGNMENT);
                 at = p + size;
                 assert!(at <= end, "out of foreground memory ({size} bytes)");
@@ -200,6 +219,12 @@ impl Gfx {
         unsafe {
             event::draw_done();
             frm_heap::free_by_state(self.mem1, HEAP_TAG);
+            if !self.bucket.0.is_null() {
+                frm_heap::free_by_state(self.bucket, HEAP_TAG);
+            }
+            // As SDL does: no black frame on the way out.
+            display::set_tv_enable(true as _);
+            display::set_drc_enable(true as _);
         }
         self.tv.color.surface.image = ptr::null_mut();
         self.tv.depth.surface.image = ptr::null_mut();

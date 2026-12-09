@@ -76,6 +76,8 @@ pub struct Fixtures {
     events: HashMap<[i32; 3], Event>,
     /// Enchanting tables' books, and up to when they have moved.
     tomes: HashMap<[i32; 3], (Tome, i64)>,
+    /// How many were drawn last frame, for the log.
+    pub drawn: usize,
 }
 
 fn string(t: Option<&Tag>) -> String {
@@ -183,7 +185,8 @@ impl Fixtures {
         let frustum = Frustum::new(scene.view_proj);
         let eye = scene.air.eye;
         let mut beacons = Vec::new();
-        let Fixtures { says, places, events, tomes } = self;
+        let Fixtures { says, places, events, tomes, drawn } = self;
+        *drawn = 0;
         // A few sections a frame, so they don't all come up at once.
         let mut turns = 3;
         for &[x, y, z] in seen {
@@ -203,6 +206,7 @@ impl Fixtures {
                 beacons.extend(found.list.iter().filter(|f| beacon(f.1)).map(|f| f.0));
                 continue;
             }
+            *drawn += found.list.len();
             if !old {
                 draw.again(&found.still);
             } else {

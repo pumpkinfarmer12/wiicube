@@ -460,7 +460,8 @@ impl Config {
 /// How long each part of a frame's work takes, for the log.
 pub struct Parts {
     last: std::time::Instant,
-    sums: Vec<(&'static str, f32)>,
+    /// Each part's time, and its longest in one frame.
+    sums: Vec<(&'static str, f32, f32)>,
 }
 
 impl Default for Parts {
@@ -480,13 +481,18 @@ impl Parts {
         let ms = now.duration_since(self.last).as_secs_f32() * 1000.0;
         self.last = now;
         match self.sums.iter_mut().find(|s| s.0 == name) {
-            Some(s) => s.1 += ms,
-            None => self.sums.push((name, ms)),
+            Some(s) => (s.1, s.2) = (s.1 + ms, s.2.max(ms)),
+            None => self.sums.push((name, ms, ms)),
         }
     }
 
+    /// Each part's time in an average frame; and in the worst, where that was long.
     pub fn tell(&self, frames: u32) -> String {
-        self.sums.iter().map(|(n, ms)| format!(" {n} {:.2}", ms / frames.max(1) as f32)).collect()
+        let one = |&(n, ms, most): &(&str, f32, f32)| {
+            let average = ms / frames.max(1) as f32;
+            if most >= 4.0 && most > average * 2.0 { format!(" {n} {average:.2} (up to {most:.1})") } else { format!(" {n} {average:.2}") }
+        };
+        self.sums.iter().map(one).collect()
     }
 
     pub fn clear(&mut self) {
